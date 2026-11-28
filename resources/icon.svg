@@ -1,0 +1,35 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="512" height="512" viewBox="103.0 106.0 306.0 306.0">
+  <defs>
+    <linearGradient id="mbody" x1="116" y1="0" x2="396" y2="0" gradientUnits="userSpaceOnUse">
+      <stop offset="0" stop-color="#0e7490"/>
+      <stop offset="0.35" stop-color="#22d3ee"/>
+      <stop offset="0.6" stop-color="#06b6d4"/>
+      <stop offset="1" stop-color="#155e75"/>
+    </linearGradient>
+    <linearGradient id="mcap" x1="0" y1="108" x2="0" y2="192" gradientUnits="userSpaceOnUse">
+      <stop offset="0" stop-color="#a5f3fc"/>
+      <stop offset="1" stop-color="#67e8f9"/>
+    </linearGradient>
+    <linearGradient id="mhl" x1="0" y1="222.66666666666669" x2="0" y2="337.33333333333337" gradientUnits="userSpaceOnUse">
+      <stop offset="0" stop-color="#ddd6fe"/>
+      <stop offset="1" stop-color="#8b5cf6"/>
+    </linearGradient>
+    <mask id="mgrid" maskUnits="userSpaceOnUse" x="0" y="0" width="512" height="512">
+      <path d="M116,150 V368 A140,42 0 0 0 396,368 V150 Z" fill="#fff"/>
+      <g fill="none" stroke="#000" stroke-width="12" stroke-linecap="butt">
+        <path d="M114,156.0 A142,42 0 0 0 398,156.0"/>
+        <path d="M114,222.7 A142,42 0 0 0 398,222.7"/>
+        <path d="M114,295.3 A142,42 0 0 0 398,295.3"/>
+        <line x1="158.7" y1="180.2" x2="158.7" y2="408.2"/>
+        <line x1="256.0" y1="192.0" x2="256.0" y2="420.0"/>
+        <line x1="353.3" y1="180.2" x2="353.3" y2="408.2"/>
+      </g>
+    </mask>
+  </defs>
+  <g mask="url(#mgrid)">
+    <path d="M116,150 V368 A140,42 0 0 0 396,368 V150 Z" fill="url(#mbody)"/>
+    <path d="M256.0,264.7 A140,42 0 0 0 353.3,252.9 L353.3,325.5 A140,42 0 0 1 256.0,337.3 Z" fill="url(#mhl)"/>
+  </g>
+  <ellipse cx="256" cy="150" rx="140" ry="42" fill="url(#mcap)"/>
+  <ellipse cx="256" cy="150" rx="86.8" ry="26.0" fill="none" stroke="#0e7490" stroke-opacity="0.35" stroke-width="5"/>
+</svg>
