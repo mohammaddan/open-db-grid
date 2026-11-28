@@ -29,6 +29,8 @@ interface ConnectionsState {
   removeConnection: (id: string) => Promise<void>
   duplicateConnection: (id: string) => Promise<void>
   connect: (id: string) => Promise<boolean>
+  /** point a connection at another database on the same server and reconnect */
+  switchDatabase: (id: string, database: string) => Promise<boolean>
   disconnect: (id: string) => Promise<void>
   select: (id: string | null) => void
   setFilter: (f: string) => void
@@ -137,6 +139,38 @@ export const useConnectionsStore = create<ConnectionsState>((set, get) => ({
       return true
     } catch (err) {
       useUiStore.getState().pushToast('error', extractApiError(err).message)
+      return false
+    }
+  },
+
+  async switchDatabase(id, database) {
+    const conn = get().connections.find((c) => c.id === id)
+    if (!conn || !database || conn.config.database === database) return Boolean(conn)
+    const editor = useEditorStore.getState()
+    const dirty = editor.tabs.some(
+      (t) => t.connectionId === id && (t.database ?? conn.config.database) === conn.config.database && t.pending.length > 0
+    )
+    if (dirty) {
+      useUiStore
+        .getState()
+        .pushToast('error', 'Save or discard pending edits before switching database.')
+      return false
+    }
+    try {
+      // release the old database's pool before re-pointing the connection
+      await window.api.connections.disconnect(id).catch(() => undefined)
+      const saved = await get().saveConnection({ ...conn, config: { ...conn.config, database } })
+      if (!saved) throw new Error('Failed to update connection database.')
+      useEditorStore.getState().onDatabaseSwitched(id, conn.config.database, database)
+      await get().connect(id)
+      useExplorerStore.getState().clearCache(id)
+      await useExplorerStore.getState().refresh(id)
+      useUiStore.getState().pushToast('success', `Switched to database "${database}"`)
+      return true
+    } catch (err) {
+      useUiStore
+        .getState()
+        .pushToast('error', `Failed to switch database: ${extractApiError(err).message}`)
       return false
     }
   },

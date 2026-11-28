@@ -3196,6 +3196,18 @@ input[type="checkbox"]:checked::after {
   text-overflow: ellipsis;
 }
 
+.tab-connection-badge .conn-db {
+  max-width: 120px;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  font-family: var(--font-mono);
+  font-size: 10.5px;
+  color: var(--fg-muted);
+  padding-left: 6px;
+  border-left: 1px solid var(--border);
+}
+
 .tab-dropdown-group-header {
   padding: 6px 12px;
   font-size: 10.5px;

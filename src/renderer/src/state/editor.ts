@@ -21,6 +21,9 @@ export interface EditorTab {
   kind: EditorTabKind
   title: string
   connectionId: string | null
+  /** database the tab belongs to; tabs are scoped per connection + database.
+   *  undefined only for tabs persisted before scoping existed. */
+  database?: string | null
   sql: string
   dirty: boolean
   running: boolean
@@ -59,7 +62,7 @@ interface EditorState {
   tabs: EditorTab[]
   activeId: string | null
   activeTabByConnection: Record<string, string | null>
-  switchConnection: (connectionId: string | null) => void
+  switchConnection: (connectionId: string | null, database?: string | null) => void
   txnState: Record<string, 'none' | 'open'>
 
   newQueryTab: (connectionId?: string | null, sql?: string) => string
@@ -92,6 +95,8 @@ interface EditorState {
   rollbackTxn: (connectionId: string) => Promise<void>
   setTxnState: (connectionId: string, state: 'none' | 'open') => void
   removeConnectionTabs: (connectionId: string) => void
+  /** called after a connection was re-pointed from oldDb to newDb */
+  onDatabaseSwitched: (connectionId: string, oldDb: string, newDb: string) => void
   reloadBrowse: (tabId: string) => Promise<void>
   setFilters: (tabId: string, filters: FilterCondition[]) => void
   applyFilters: (tabId: string, filters?: FilterCondition[]) => Promise<void>
@@ -103,6 +108,7 @@ interface PersistedTab {
   kind: EditorTabKind
   title: string
   connectionId: string | null
+  database?: string | null
   sql: string
   dirty: boolean
   browseTarget: BrowseTarget | null
@@ -133,6 +139,7 @@ function loadPersistedState(): {
       kind: t.kind ?? 'query',
       title: t.title ?? 'Query',
       connectionId: t.connectionId ?? null,
+      database: t.database,
       sql: t.sql ?? '',
       dirty: Boolean(t.dirty),
       running: false,
@@ -168,6 +175,7 @@ function savePersistedState(
         kind: t.kind,
         title: t.title,
         connectionId: t.connectionId,
+        database: t.database,
         sql: t.sql,
         dirty: t.dirty,
         browseTarget: t.browseTarget,
@@ -186,6 +194,34 @@ function savePersistedState(
   }
 }
 
+/** the database a connection currently points at */
+export function currentDatabaseOf(connectionId: string | null): string | null {
+  if (!connectionId) return null
+  const conn = useConnectionsStore.getState().connections.find((c) => c.id === connectionId)
+  return conn?.config.database ?? null
+}
+
+/** key for remembering the active tab of a connection + database scope */
+export function scopeKey(connectionId: string | null, database: string | null): string {
+  return connectionId ? `${connectionId}::${database ?? ''}` : '__none__'
+}
+
+/** whether a tab belongs to the given connection + database scope. Tabs saved
+ *  before scoping (database undefined) follow whatever database is current. */
+export function tabInScope(
+  t: EditorTab,
+  connectionId: string | null,
+  database: string | null
+): boolean {
+  if (!connectionId) return !t.connectionId
+  if (t.connectionId !== connectionId) return false
+  return (t.database ?? database) === database
+}
+
+function tabScopeKey(t: EditorTab): string {
+  return scopeKey(t.connectionId, t.database ?? currentDatabaseOf(t.connectionId))
+}
+
 function newId(): string {
   return `${Date.now().toString(36)}-${(tabCounter++).toString(36)}`
 }
@@ -201,7 +237,9 @@ export const useEditorStore = create<EditorState>((set, get) => ({
   removeConnectionTabs(connectionId) {
     const next = get().tabs.filter((t) => t.connectionId !== connectionId)
     const nextActiveMap = { ...get().activeTabByConnection }
-    delete nextActiveMap[connectionId]
+    for (const key of Object.keys(nextActiveMap)) {
+      if (key === connectionId || key.startsWith(connectionId + '::')) delete nextActiveMap[key]
+    }
     set({
       tabs: next,
       activeTabByConnection: nextActiveMap,
@@ -279,11 +317,29 @@ export const useEditorStore = create<EditorState>((set, get) => ({
     }))
   },
 
-  switchConnection(connectionId) {
-    const connKey = connectionId ?? '__none__'
-    const connTabs = get().tabs.filter((t) =>
-      connectionId ? t.connectionId === connectionId : !t.connectionId
-    )
+  onDatabaseSwitched(connectionId, oldDb, newDb) {
+    set((s) => ({
+      tabs: s.tabs.map((t) => {
+        if (t.connectionId !== connectionId) return t
+        // pin legacy tabs to the database they were opened against
+        const database = t.database ?? oldDb
+        if (database !== oldDb) return { ...t, database }
+        // the old pool (and its cursors) is gone: browse tabs reload when
+        // revisited, query results stay visible but can no longer page
+        if (t.kind === 'browse') return { ...t, database, result: null, plan: null, running: false, hasMore: false }
+        const result = t.result ? { ...t.result, sessionId: undefined } : null
+        return { ...t, database, result, running: false, runningKey: undefined, hasMore: false }
+      })
+    }))
+    if (useConnectionsStore.getState().selectedId === connectionId) {
+      get().switchConnection(connectionId, newDb)
+    }
+  },
+
+  switchConnection(connectionId, databaseArg) {
+    const database = databaseArg !== undefined ? databaseArg : currentDatabaseOf(connectionId)
+    const connKey = scopeKey(connectionId, database)
+    const connTabs = get().tabs.filter((t) => tabInScope(t, connectionId, database))
     const rememberedId = get().activeTabByConnection[connKey]
     const nextActive = connTabs.find((t) => t.id === rememberedId)?.id ?? connTabs[0]?.id ?? null
     set((s) => ({
@@ -301,13 +357,17 @@ export const useEditorStore = create<EditorState>((set, get) => ({
     const conn = connId
       ? useConnectionsStore.getState().connections.find((c) => c.id === connId)
       : undefined
-    const connTabs = get().tabs.filter((t) => t.connectionId === connId && t.kind === 'query')
+    const database = conn?.config.database ?? null
+    const connTabs = get().tabs.filter(
+      (t) => tabInScope(t, connId, database) && t.kind === 'query'
+    )
     const title = conn ? `Query ${connTabs.length + 1}` : 'Query'
     const tab: EditorTab = {
       id,
       kind: 'query',
       title,
       connectionId: connId,
+      database,
       sql,
       dirty: false,
       running: false,
@@ -323,7 +383,7 @@ export const useEditorStore = create<EditorState>((set, get) => ({
       filters: [],
       appliedFilters: []
     }
-    const connKey = connId ?? '__none__'
+    const connKey = scopeKey(connId, database)
     set((s) => ({
       tabs: [...s.tabs, tab],
       activeId: id,
@@ -333,9 +393,10 @@ export const useEditorStore = create<EditorState>((set, get) => ({
   },
 
   async openBrowse(connectionId, target) {
+    const database = currentDatabaseOf(connectionId)
     const existing = get().tabs.find(
       (t) =>
-        t.connectionId === connectionId &&
+        tabInScope(t, connectionId, database) &&
         t.kind === 'browse' &&
         t.browseTarget?.schema === target.schema &&
         t.browseTarget?.table === target.table
@@ -354,6 +415,7 @@ export const useEditorStore = create<EditorState>((set, get) => ({
       kind: 'browse',
       title: target.table,
       connectionId,
+      database,
       sql: `SELECT * FROM "${target.schema.replace(/"/g, '""')}"."${target.table.replace(/"/g, '""')}"`,
       dirty: false,
       running: true,
@@ -369,7 +431,7 @@ export const useEditorStore = create<EditorState>((set, get) => ({
       filters: [],
       appliedFilters: []
     }
-    const connKey = connectionId ?? '__none__'
+    const connKey = scopeKey(connectionId, database)
     set((s) => ({
       tabs: [...s.tabs, tab],
       activeId: id,
@@ -394,9 +456,10 @@ export const useEditorStore = create<EditorState>((set, get) => ({
   },
 
   async openStructure(connectionId, target) {
+    const database = currentDatabaseOf(connectionId)
     const existing = get().tabs.find(
       (t) =>
-        t.connectionId === connectionId &&
+        tabInScope(t, connectionId, database) &&
         t.kind === 'browse' &&
         t.browseTarget?.schema === target.schema &&
         t.browseTarget?.table === target.table
@@ -415,6 +478,7 @@ export const useEditorStore = create<EditorState>((set, get) => ({
       kind: 'browse',
       title: target.table,
       connectionId,
+      database,
       sql: `SELECT * FROM "${target.schema.replace(/"/g, '""')}"."${target.table.replace(/"/g, '""')}"`,
       dirty: false,
       running: false,
@@ -430,7 +494,7 @@ export const useEditorStore = create<EditorState>((set, get) => ({
       filters: [],
       appliedFilters: []
     }
-    const connKey = connectionId ?? '__none__'
+    const connKey = scopeKey(connectionId, database)
     set((s) => ({
       tabs: [...s.tabs, tab],
       activeId: id,
@@ -528,15 +592,14 @@ export const useEditorStore = create<EditorState>((set, get) => ({
       void window.api.query.close(tab.connectionId, tab.result.sessionId)
     }
     const next = tabs.filter((t) => t.id !== id)
-    const connKey = tab.connectionId ?? '__none__'
-    const connTabs = next.filter((t) =>
-      tab.connectionId ? t.connectionId === tab.connectionId : !t.connectionId
-    )
+    const tabDb = tab.database ?? currentDatabaseOf(tab.connectionId)
+    const connKey = scopeKey(tab.connectionId, tabDb)
+    const connTabs = next.filter((t) => tabInScope(t, tab.connectionId, tabDb))
     const currentConnActive = get().activeTabByConnection[connKey]
     let nextConnActive = currentConnActive
     if (currentConnActive === id) {
       const closedTabIdxInConn = tabs
-        .filter((t) => (tab.connectionId ? t.connectionId === tab.connectionId : !t.connectionId))
+        .filter((t) => tabInScope(t, tab.connectionId, tabDb))
         .findIndex((t) => t.id === id)
       nextConnActive = connTabs[Math.min(closedTabIdxInConn, connTabs.length - 1)]?.id ?? null
     }
@@ -553,7 +616,7 @@ export const useEditorStore = create<EditorState>((set, get) => ({
 
   activate(id) {
     const tab = get().tabs.find((t) => t.id === id)
-    const connKey = tab?.connectionId ?? '__none__'
+    const connKey = tab ? tabScopeKey(tab) : '__none__'
     set((s) => ({
       activeId: id,
       activeTabByConnection: { ...s.activeTabByConnection, [connKey]: id }

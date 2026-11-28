@@ -29,8 +29,6 @@ import type { ExplorerNode, TableSearchResult } from '@shared/models/explorer'
 import { useExplorerStore } from '@renderer/state/explorer'
 import { useConnectionsStore } from '@renderer/state/connections'
 import { useEditorStore } from '@renderer/state/editor'
-import { useUiStore } from '@renderer/state/ui'
-import { extractApiError } from '@renderer/lib/api'
 import { useContextMenu, ContextMenuView, type ContextMenuItem } from './ContextMenu'
 
 const ICONS: Record<string, JSX.Element> = {
@@ -72,13 +70,11 @@ export function ExplorerPanel(): JSX.Element {
   const connections = useConnectionsStore((s) => s.connections)
   const openInfo = useConnectionsStore((s) => s.openInfo)
   const selectedId = useConnectionsStore((s) => s.selectedId)
-  const saveConnection = useConnectionsStore((s) => s.saveConnection)
-  const connect = useConnectionsStore((s) => s.connect)
+  const switchDatabase = useConnectionsStore((s) => s.switchDatabase)
 
   const activeConnectionId = useExplorerStore((s) => s.activeConnectionId)
   const setActiveConnection = useExplorerStore((s) => s.setActiveConnection)
   const refresh = useExplorerStore((s) => s.refresh)
-  const clearCache = useExplorerStore((s) => s.clearCache)
   const rootChildren = useExplorerStore((s) =>
     activeConnectionId ? s.childrenByKey[activeConnectionId + ':'] : undefined
   )
@@ -175,31 +171,8 @@ export function ExplorerPanel(): JSX.Element {
     if (!activeConnectionId || !newDb || !currentConn || newDb === currentDb || switchingDb) return
     setSwitchingDb(true)
     try {
-      const updated: typeof currentConn = {
-        ...currentConn,
-        config: {
-          ...currentConn.config,
-          database: newDb
-        }
-      }
-
-      // 1. Disconnect existing session to release old database pool
-      await window.api.connections.disconnect(currentConn.id).catch(() => undefined)
-
-      // 2. Persist updated connection with new database
-      const saved = await saveConnection(updated)
-      if (!saved) throw new Error('Failed to update connection database.')
-
-      // 3. Connect to the new database
-      await connect(currentConn.id)
-
-      // 4. Invalidate explorer cache and refresh schemas/tables for the new database
-      clearCache(currentConn.id)
-      await refresh(currentConn.id)
-
-      useUiStore.getState().pushToast('success', `Switched to database "${newDb}"`)
-    } catch (err) {
-      useUiStore.getState().pushToast('error', `Failed to switch database: ${extractApiError(err).message}`)
+      // tabs are scoped per connection + database; the store swaps them
+      await switchDatabase(currentConn.id, newDb)
     } finally {
       setSwitchingDb(false)
     }

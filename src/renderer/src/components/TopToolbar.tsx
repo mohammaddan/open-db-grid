@@ -1,5 +1,5 @@
 import { Database, Play, Square, Wand2, ListPlus, Save as SaveIcon, GitBranch, Check, X } from 'lucide-react'
-import { useEditorStore } from '@renderer/state/editor'
+import { useEditorStore, currentDatabaseOf } from '@renderer/state/editor'
 import { useUiStore } from '@renderer/state/ui'
 import { useConnectionsStore } from '@renderer/state/connections'
 import { formatActiveEditor, actions } from '@renderer/lib/shortcuts'
@@ -117,7 +117,11 @@ export function TopToolbar(): JSX.Element {
           const active = useEditorStore.getState().activeId
           if (active) {
             useEditorStore.setState((s) => ({
-              tabs: s.tabs.map((t) => (t.id === active ? { ...t, connectionId: id } : t))
+              tabs: s.tabs.map((t) =>
+                t.id === active
+                  ? { ...t, connectionId: id, database: currentDatabaseOf(id) }
+                  : t
+              )
             }))
           }
         }}

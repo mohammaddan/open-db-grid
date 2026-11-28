@@ -6,7 +6,7 @@
 import { useRef, useEffect, useState, useMemo } from 'react'
 import { X, Circle, ChevronLeft, ChevronRight, Plus, ChevronDown, ListFilter, WrapText, Table, Layers, SquareTerminal } from 'lucide-react'
 import { Panel, PanelGroup, PanelResizeHandle } from 'react-resizable-panels'
-import { useEditorStore, type EditorTab } from '@renderer/state/editor'
+import { useEditorStore, tabInScope, type EditorTab } from '@renderer/state/editor'
 import { useConnectionsStore } from '@renderer/state/connections'
 import { useExplorerStore } from '@renderer/state/explorer'
 import { closeTabSafe } from '@renderer/lib/shortcuts'
@@ -30,19 +30,24 @@ export function EditorArea(): JSX.Element {
   const [multiRow, setMultiRow] = useState(false)
   const dropdownRef = useRef<HTMLDivElement | null>(null)
 
-  // Switch session tab context when connection changes
-  useEffect(() => {
-    switchConnection(selectedConnId)
-  }, [selectedConnId, switchConnection])
+  const currentConn = useMemo(() => {
+    return connections.find((c) => c.id === selectedConnId)
+  }, [connections, selectedConnId])
+  const currentDb = currentConn?.config.database ?? null
 
-  // Filter tabs for the active connection session
+  // Switch session tab context when the connection or its database changes
+  useEffect(() => {
+    switchConnection(selectedConnId, currentDb)
+  }, [selectedConnId, currentDb, switchConnection])
+
+  // Tabs belong to a connection + database session
   const visibleTabs = useMemo(() => {
     if (selectedConnId) {
-      return allTabs.filter((t) => t.connectionId === selectedConnId)
+      return allTabs.filter((t) => tabInScope(t, selectedConnId, currentDb))
     }
     const noConnTabs = allTabs.filter((t) => !t.connectionId)
     return noConnTabs.length > 0 ? noConnTabs : allTabs
-  }, [allTabs, selectedConnId])
+  }, [allTabs, selectedConnId, currentDb])
 
   const active = useMemo(() => {
     if (visibleTabs.length === 0) return null
@@ -99,20 +104,35 @@ export function EditorArea(): JSX.Element {
     }
   }
 
-  const currentConn = useMemo(() => {
-    return connections.find((c) => c.id === selectedConnId)
-  }, [connections, selectedConnId])
-
-  // Tabs open in other connection sessions for the dropdown
+  // Tabs open in other connection + database sessions for the dropdown
   const otherSessions = useMemo(() => {
-    return connections
-      .filter((c) => c.id !== selectedConnId)
-      .map((c) => ({
-        conn: c,
-        tabs: allTabs.filter((t) => t.connectionId === c.id)
-      }))
-      .filter((g) => g.tabs.length > 0)
-  }, [connections, allTabs, selectedConnId])
+    const groups: Array<{ conn: (typeof connections)[number]; database: string; tabs: EditorTab[] }> = []
+    for (const c of connections) {
+      const byDb = new Map<string, EditorTab[]>()
+      for (const t of allTabs) {
+        if (t.connectionId !== c.id) continue
+        const db = t.database ?? c.config.database
+        if (c.id === selectedConnId && db === currentDb) continue
+        byDb.set(db, [...(byDb.get(db) ?? []), t])
+      }
+      for (const [database, tabs] of byDb) groups.push({ conn: c, database, tabs })
+    }
+    return groups
+  }, [connections, allTabs, selectedConnId, currentDb])
+
+  const openOtherSessionTab = async (connId: string, database: string, tabId: string) => {
+    setDropdownOpen(false)
+    const conns = useConnectionsStore.getState()
+    const conn = conns.connections.find((c) => c.id === connId)
+    if (!conn) return
+    if (conn.config.database !== database) {
+      const ok = await conns.switchDatabase(connId, database)
+      if (!ok) return
+    }
+    conns.select(connId)
+    useExplorerStore.getState().setActiveConnection(connId)
+    activate(tabId)
+  }
 
   if (visibleTabs.length === 0 || !active) {
     return (
@@ -122,6 +142,7 @@ export function EditorArea(): JSX.Element {
             <div className="tab-connection-badge" title={`Active connection: ${currentConn.name}`}>
               <span className="dot" style={{ backgroundColor: colorOf(currentConn.color).value }} />
               <span className="conn-name">{currentConn.name}</span>
+            {currentDb && <span className="conn-db">{currentDb}</span>}
             </div>
           )}
           <button
@@ -133,7 +154,10 @@ export function EditorArea(): JSX.Element {
           </button>
         </div>
         <div className="editor-empty">
-          <p>No query tabs open for {currentConn ? `"${currentConn.name}"` : 'this connection'}.</p>
+          <p>
+            No query tabs open for{' '}
+            {currentConn ? `"${currentConn.name}" · ${currentDb ?? ''}` : 'this connection'}.
+          </p>
           <button className="btn primary cyber-btn" onClick={() => newQueryTab(selectedConnId, '')}>
             <Plus size={13} style={{ marginRight: 6 }} /> New Query (Ctrl+T)
           </button>
@@ -149,6 +173,7 @@ export function EditorArea(): JSX.Element {
           <div className="tab-connection-badge" title={`Active connection: ${currentConn.name}`}>
             <span className="dot" style={{ backgroundColor: colorOf(currentConn.color).value }} />
             <span className="conn-name">{currentConn.name}</span>
+            {currentDb && <span className="conn-db">{currentDb}</span>}
           </div>
         )}
 
@@ -218,7 +243,10 @@ export function EditorArea(): JSX.Element {
             <div className="tab-dropdown-menu">
               <div className="tab-dropdown-header">
                 <ListFilter size={12} />
-                <span>{currentConn ? currentConn.name : 'Current Session'} ({visibleTabs.length})</span>
+                <span>
+                  {currentConn ? `${currentConn.name} · ${currentDb ?? ''}` : 'Current Session'} (
+                  {visibleTabs.length})
+                </span>
               </div>
               <div className="tab-dropdown-list">
                 {visibleTabs.map((t) => (
@@ -247,21 +275,18 @@ export function EditorArea(): JSX.Element {
 
                 {/* Other Connection Sessions */}
                 {otherSessions.map((grp) => (
-                  <div key={grp.conn.id}>
+                  <div key={grp.conn.id + '::' + grp.database}>
                     <div className="tab-dropdown-group-header">
                       <span className="dot" style={{ backgroundColor: colorOf(grp.conn.color).value, width: 6, height: 6, borderRadius: '50%' }} />
-                      <span>{grp.conn.name} ({grp.tabs.length})</span>
+                      <span>
+                        {grp.conn.name} · {grp.database} ({grp.tabs.length})
+                      </span>
                     </div>
                     {grp.tabs.map((t) => (
                       <div
                         key={t.id}
                         className="tab-dropdown-item"
-                        onClick={() => {
-                          useConnectionsStore.getState().select(grp.conn.id)
-                          useExplorerStore.getState().setActiveConnection(grp.conn.id)
-                          activate(t.id)
-                          setDropdownOpen(false)
-                        }}
+                        onClick={() => void openOtherSessionTab(grp.conn.id, grp.database, t.id)}
                       >
                         <span className="tab-title">{t.title}</span>
                         {t.dirty && <Circle size={6} fill="currentColor" className="dirty-dot" />}
