@@ -8,6 +8,7 @@
 // cursor sessions are long-lived resource handles created by execute() that
 // must be closed by the consumer (the query service handles TTL + cleanup).
 
+import type { FilterCondition } from '@shared/sql/filters'
 import type { DbConnection, ConnectionTestResult, OpenConnectionInfo } from '@shared/models/connection'
 import type {
   ExecuteResult,
@@ -79,7 +80,12 @@ export interface DriverSession {
   tableStructure(schema: string, table: string): Promise<TableStructureInfo>
   searchTables(query: string): Promise<TableSearchResult[]>
   planForSelect(sql: string, resultColumnNames: string[]): Promise<SafeEditPlan>
-  browse(target: BrowseTarget, pageSize?: number, pageNumber?: number): Promise<ExecuteResult>
+  browse(
+    target: BrowseTarget,
+    pageSize?: number,
+    pageNumber?: number,
+    filters?: FilterCondition[]
+  ): Promise<ExecuteResult>
 
   // transactions
   txnStatus(): Promise<TransactionStatus>

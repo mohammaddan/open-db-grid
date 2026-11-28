@@ -96,6 +96,19 @@ describe.skipIf(!hasPg)('Query execution + cursor paging', () => {
     expect(page3.page?.rows[24].id).toBe(75)
   })
 
+  it('browses a table with AND/OR filters applied server-side', async () => {
+    const filtered = await session.browse({ schema: 'public', table: 'users' }, 25, 1, [
+      { id: 'a', connector: 'AND', column: 'id', operator: '<=', value: '100', enabled: true },
+      { id: 'b', connector: 'AND', column: 'name', operator: 'ends_with', value: '7', enabled: true },
+      { id: 'c', connector: 'OR', column: 'id', operator: '=', value: '1000', enabled: true },
+      { id: 'd', connector: 'AND', column: 'email', operator: 'is_null', value: '', enabled: false }
+    ])
+    // ids 7,17,...,97 (10 rows) OR id 1000
+    expect(filtered.totalRows).toBe(11)
+    expect(filtered.page?.hasMore).toBe(false)
+    expect(filtered.page?.rows.map((r) => r.id)).toContain(1000)
+  })
+
   it('reports rowsAffected for DML', async () => {
     const upd = await session.execute('update users set name = name where id <= 10')
     expect(upd.kind).toBe('DML')

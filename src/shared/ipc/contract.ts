@@ -1,3 +1,4 @@
+import type { FilterCondition } from '../sql/filters'
 import type { IpcChannel } from './channels'
 import type { DbConnection, ConnectionGroup, ConnectionSaveRequest, ConnectionTestRequest, ConnectionTestResult, OpenConnectionInfo } from '../models/connection'
 import type { AppSettings } from '../models/settings'
@@ -92,7 +93,8 @@ export interface RendererApi {
       connectionId: string,
       target: BrowseTarget,
       pageSize?: number,
-      pageNumber?: number
+      pageNumber?: number,
+      filters?: FilterCondition[]
     ) => Promise<ExecuteResult>
     structure: (connectionId: string, target: BrowseTarget) => Promise<TableStructureInfo>
     searchTables: (connectionId: string, query: string) => Promise<TableSearchResult[]>

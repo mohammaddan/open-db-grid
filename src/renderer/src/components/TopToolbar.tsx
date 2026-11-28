@@ -16,6 +16,7 @@ export function TopToolbar(): JSX.Element {
   const selectedConnId = useConnectionsStore((s) => s.selectedId)
   const tabConnId = activeTab?.connectionId ?? selectedConnId
   const isRunning = Boolean(activeTab?.running)
+  const isBrowse = activeTab?.kind === 'browse'
   const isTxnOpen = tabConnId ? txnState[tabConnId] === 'open' : false
 
   const runExecute = () => void actions.execute.run()
@@ -95,12 +96,12 @@ export function TopToolbar(): JSX.Element {
         className="btn"
         title="EXPLAIN selected statement (Ctrl+Shift+E)"
         onClick={() => void actions.explain.run()}
-        disabled={!tabConnId || isRunning}
+        disabled={!tabConnId || isRunning || isBrowse}
       >
         <Wand2 size={13} /> Explain
       </button>
 
-      <button className="btn" title="Format SQL (Ctrl+Shift+F)" onClick={runFormat}>
+      <button className="btn" title="Format SQL (Ctrl+Shift+F)" onClick={runFormat} disabled={isBrowse}>
         <Wand2 size={13} /> Format
       </button>
 

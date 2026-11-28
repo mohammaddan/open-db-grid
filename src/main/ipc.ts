@@ -1,6 +1,7 @@
 // Registers all IPC handlers. Each handler validates its payload against the
 // shared contract types, calls the appropriate service, and never leaks secrets.
 
+import type { FilterCondition } from '@shared/sql/filters'
 import { ipcMain, dialog, BrowserWindow } from 'electron'
 import { IPC } from '@shared/ipc/channels'
 import type { ConnectionSaveRequest, ConnectionTestRequest } from '@shared/models/connection'
@@ -116,8 +117,9 @@ export function registerIpc(services: AppServices): void {
       connectionId: string,
       target: { schema: string; table: string },
       pageSize?: number,
-      pageNumber?: number
-    ) => explorer.browse(connectionId, target, pageSize, pageNumber)
+      pageNumber?: number,
+      filters?: FilterCondition[]
+    ) => explorer.browse(connectionId, target, pageSize, pageNumber, filters)
   )
   handle(
     IPC.explorerStructure,

@@ -1,3 +1,4 @@
+import type { FilterCondition } from '@shared/sql/filters'
 import { contextBridge, ipcRenderer } from 'electron'
 import { IPC } from '@shared/ipc/channels'
 import type { RendererApi } from '@shared/ipc/contract'
@@ -52,8 +53,13 @@ const api: RendererApi = {
     children: (req: ExplorerChildrenRequest) => ipcRenderer.invoke(IPC.explorerChildren, req),
     plan: (connectionId: string, sql: string, columns: string[]) =>
       ipcRenderer.invoke(IPC.explorerPlan, connectionId, sql, columns),
-    browse: (connectionId: string, target: BrowseTarget, pageSize?: number, pageNumber?: number) =>
-      ipcRenderer.invoke(IPC.explorerBrowse, connectionId, target, pageSize, pageNumber),
+    browse: (
+      connectionId: string,
+      target: BrowseTarget,
+      pageSize?: number,
+      pageNumber?: number,
+      filters?: FilterCondition[]
+    ) => ipcRenderer.invoke(IPC.explorerBrowse, connectionId, target, pageSize, pageNumber, filters),
     structure: (connectionId: string, target: BrowseTarget) =>
       ipcRenderer.invoke(IPC.explorerStructure, connectionId, target),
     searchTables: (connectionId: string, query: string) =>

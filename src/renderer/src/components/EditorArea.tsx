@@ -4,7 +4,7 @@
 // new tab shortcut (+), and a quick tab switcher dropdown.
 
 import { useRef, useEffect, useState, useMemo } from 'react'
-import { X, Circle, ChevronLeft, ChevronRight, Plus, ChevronDown, ListFilter, WrapText, Table, Layers } from 'lucide-react'
+import { X, Circle, ChevronLeft, ChevronRight, Plus, ChevronDown, ListFilter, WrapText, Table, Layers, SquareTerminal } from 'lucide-react'
 import { Panel, PanelGroup, PanelResizeHandle } from 'react-resizable-panels'
 import { useEditorStore, type EditorTab } from '@renderer/state/editor'
 import { useConnectionsStore } from '@renderer/state/connections'
@@ -13,6 +13,7 @@ import { closeTabSafe } from '@renderer/lib/shortcuts'
 import { SqlEditor } from './SqlEditor'
 import { ResultTable } from './ResultTable'
 import { TableStructureView } from './TableStructureView'
+import { FilterBar } from './FilterBar'
 import { colorOf } from '@shared/models/connection'
 
 export function EditorArea(): JSX.Element {
@@ -334,6 +335,7 @@ function TabPane({ tab }: { tab: EditorTab }): JSX.Element {
   const run = useEditorStore((s) => s.run)
   const reloadBrowse = useEditorStore((s) => s.reloadBrowse)
   const setViewMode = useEditorStore((s) => s.setViewMode)
+  const openQueryForTab = useEditorStore((s) => s.openQueryForTab)
 
   // Auto-reload data for restored browse tabs
   useEffect(() => {
@@ -377,6 +379,14 @@ function TabPane({ tab }: { tab: EditorTab }): JSX.Element {
               <span>Structure & Indexes</span>
             </button>
           </div>
+          <button
+            className="mode-btn mode-query-btn"
+            onClick={() => openQueryForTab(tab.id)}
+            title="Open a SQL query page for this table (uses the current filters)"
+          >
+            <SquareTerminal size={12} />
+            <span>SQL Query</span>
+          </button>
         </div>
       )}
 
@@ -387,6 +397,21 @@ function TabPane({ tab }: { tab: EditorTab }): JSX.Element {
           target={tab.browseTarget!}
           onBackToData={() => setViewMode(tab.id, 'data')}
         />
+      ) : tab.kind === 'browse' ? (
+        <div className="browse-data-view">
+          <FilterBar tab={tab} />
+          <div className="pane-result">
+            <ResultTable
+              tab={tab}
+              readOnly={readOnly}
+              onLoadMore={() => void loadMore(tab.id)}
+              onApplyEdit={(rk, col, oldV, newV, pk) => applyEdit(tab.id, rk, col, oldV, newV, pk)}
+              onSaveEdits={() => void saveEdits(tab.id)}
+              onDiscardEdits={() => discardEdits(tab.id)}
+              onExport={(fmt) => void exportResult(tab.id, fmt)}
+            />
+          </div>
+        </div>
       ) : (
         <PanelGroup direction="vertical" autoSaveId="dbforge-editor-split">
           <Panel defaultSize={45} minSize={20}>

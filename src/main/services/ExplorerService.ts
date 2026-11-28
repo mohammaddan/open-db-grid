@@ -1,6 +1,7 @@
 // ExplorerService: lazy, async metadata tree backed by the driver's catalog
 // queries. The renderer never emits SQL; it requests children by typed source.
 
+import type { FilterCondition } from '@shared/sql/filters'
 import type {
   ExplorerChildrenRequest,
   ExplorerNode,
@@ -33,10 +34,11 @@ export class ExplorerService {
     connectionId: string,
     target: BrowseTarget,
     pageSize?: number,
-    pageNumber?: number
+    pageNumber?: number,
+    filters?: FilterCondition[]
   ): Promise<ExecuteResult> {
     const session = await this.connections.ensureSession(connectionId)
-    return session.browse(target, pageSize, pageNumber)
+    return session.browse(target, pageSize, pageNumber, filters)
   }
 
   async structure(connectionId: string, target: BrowseTarget): Promise<TableStructureInfo> {

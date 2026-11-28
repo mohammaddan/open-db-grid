@@ -8,6 +8,7 @@ import type {
 import type { SafeEditPlan, PendingEdit, BrowseTarget } from '@shared/models/explorer'
 import { splitSqlStatements, statementsForSelection } from '@shared/sql/splitter'
 import { classifyStatement } from '@shared/sql/classifier'
+import { buildBrowseSql, type FilterCondition } from '@shared/sql/filters'
 import { useUiStore } from './ui'
 import { useSettingsStore } from './settings'
 import { useConnectionsStore } from './connections'
@@ -34,6 +35,10 @@ export interface EditorTab {
   pageNumber: number
   pageSize: number
   viewMode?: 'data' | 'structure'
+  /** draft filter rows edited in the browse filter bar */
+  filters: FilterCondition[]
+  /** filters the current browse result was loaded with (used for paging) */
+  appliedFilters: FilterCondition[]
 }
 
 export type RunMode = 'current' | 'selection' | 'all'
@@ -88,6 +93,9 @@ interface EditorState {
   setTxnState: (connectionId: string, state: 'none' | 'open') => void
   removeConnectionTabs: (connectionId: string) => void
   reloadBrowse: (tabId: string) => Promise<void>
+  setFilters: (tabId: string, filters: FilterCondition[]) => void
+  applyFilters: (tabId: string, filters?: FilterCondition[]) => Promise<void>
+  openQueryForTab: (tabId: string) => void
 }
 
 interface PersistedTab {
@@ -101,6 +109,8 @@ interface PersistedTab {
   pageNumber?: number
   pageSize?: number
   viewMode?: 'data' | 'structure'
+  filters?: FilterCondition[]
+  appliedFilters?: FilterCondition[]
 }
 
 const STORAGE_KEY = 'dbforge_editor_sessions_v1'
@@ -134,7 +144,9 @@ function loadPersistedState(): {
       browseTarget: t.browseTarget ?? null,
       pageNumber: t.pageNumber ?? 1,
       pageSize: t.pageSize ?? 500,
-      viewMode: t.viewMode ?? 'data'
+      viewMode: t.viewMode ?? 'data',
+      filters: t.filters ?? [],
+      appliedFilters: t.appliedFilters ?? []
     }))
     const activeTabByConnection = parsed.activeTabByConnection ?? {}
     const activeId = parsed.activeId ?? null
@@ -161,7 +173,9 @@ function savePersistedState(
         browseTarget: t.browseTarget,
         pageNumber: t.pageNumber,
         pageSize: t.pageSize,
-        viewMode: t.viewMode
+        viewMode: t.viewMode,
+        filters: t.filters,
+        appliedFilters: t.appliedFilters
       })),
       activeId,
       activeTabByConnection
@@ -207,12 +221,18 @@ export const useEditorStore = create<EditorState>((set, get) => ({
       tabs: s.tabs.map((t) => (t.id === tabId ? { ...t, running: true, error: null } : t))
     }))
     try {
-      const result = await window.api.explorer.browse(tab.connectionId, tab.browseTarget, size, pageNum)
+      const result = await window.api.explorer.browse(
+        tab.connectionId,
+        tab.browseTarget,
+        size,
+        pageNum,
+        tab.appliedFilters
+      )
       const plan = await fetchPlan(tab.connectionId, tab.sql, result).catch(() => null)
       set((s) => ({
         tabs: s.tabs.map((t) =>
           t.id === tabId
-            ? { ...t, running: false, result, plan, hasMore: result.page?.hasMore ?? false }
+            ? { ...t, running: false, result, plan, pending: [], hasMore: result.page?.hasMore ?? false }
             : t
         )
       }))
@@ -222,6 +242,41 @@ export const useEditorStore = create<EditorState>((set, get) => ({
         tabs: s.tabs.map((t) => (t.id === tabId ? { ...t, running: false, error: info } : t))
       }))
     }
+  },
+
+  setFilters(tabId, filters) {
+    set((s) => ({
+      tabs: s.tabs.map((t) => (t.id === tabId ? { ...t, filters } : t))
+    }))
+  },
+
+  async applyFilters(tabId, filtersArg) {
+    const tab = get().tabs.find((t) => t.id === tabId)
+    if (!tab || tab.kind !== 'browse' || !tab.browseTarget || tab.running) return
+    if (tab.pending.length > 0) {
+      useUiStore.getState().pushToast('error', 'Save or discard pending edits before filtering.')
+      return
+    }
+    const filters = filtersArg ?? tab.filters
+    const sql = buildBrowseSql(tab.browseTarget.schema, tab.browseTarget.table, filters)
+    set((s) => ({
+      tabs: s.tabs.map((t) =>
+        t.id === tabId ? { ...t, filters, appliedFilters: filters, sql, pageNumber: 1 } : t
+      )
+    }))
+    await get().reloadBrowse(tabId)
+  },
+
+  openQueryForTab(tabId) {
+    const tab = get().tabs.find((t) => t.id === tabId)
+    if (!tab || !tab.browseTarget) return
+    const sql =
+      buildBrowseSql(tab.browseTarget.schema, tab.browseTarget.table, tab.appliedFilters) +
+      '\nLIMIT 500;'
+    const id = get().newQueryTab(tab.connectionId, sql)
+    set((s) => ({
+      tabs: s.tabs.map((t) => (t.id === id ? { ...t, title: tab.title + ' · SQL' } : t))
+    }))
   },
 
   switchConnection(connectionId) {
@@ -264,7 +319,9 @@ export const useEditorStore = create<EditorState>((set, get) => ({
       browseTarget: null,
       pageNumber: 1,
       pageSize: 500,
-      viewMode: 'data'
+      viewMode: 'data',
+      filters: [],
+      appliedFilters: []
     }
     const connKey = connId ?? '__none__'
     set((s) => ({
@@ -308,7 +365,9 @@ export const useEditorStore = create<EditorState>((set, get) => ({
       browseTarget: target,
       pageNumber: 1,
       pageSize: 500,
-      viewMode: 'data'
+      viewMode: 'data',
+      filters: [],
+      appliedFilters: []
     }
     const connKey = connectionId ?? '__none__'
     set((s) => ({
@@ -367,7 +426,9 @@ export const useEditorStore = create<EditorState>((set, get) => ({
       browseTarget: target,
       pageNumber: 1,
       pageSize: 500,
-      viewMode: 'structure'
+      viewMode: 'structure',
+      filters: [],
+      appliedFilters: []
     }
     const connKey = connectionId ?? '__none__'
     set((s) => ({
@@ -395,7 +456,13 @@ export const useEditorStore = create<EditorState>((set, get) => ({
     }))
     try {
       if (tab.kind === 'browse' && tab.browseTarget) {
-        const result = await window.api.explorer.browse(tab.connectionId, tab.browseTarget, size, pageNum)
+        const result = await window.api.explorer.browse(
+          tab.connectionId,
+          tab.browseTarget,
+          size,
+          pageNum,
+          tab.appliedFilters
+        )
         const plan = await fetchPlan(tab.connectionId, tab.sql, result).catch(() => null)
         set((s) => ({
           tabs: s.tabs.map((t) =>
@@ -525,6 +592,10 @@ async cancelRun(tabId) {
   async explain(tabId, analyze) {
     const tab = get().tabs.find((t) => t.id === tabId)
     if (!tab?.connectionId) return
+    if (tab.kind === 'browse') {
+      useUiStore.getState().pushToast('info', 'Open the SQL Query page to EXPLAIN a statement.')
+      return
+    }
     const handle = editorHandles.get(tabId)
     const sel = handle ? handle.getSelection() : { from: 0, to: 0, selected: '' }
     const stmts = statementsForSelection(tab.sql, sel.from, sel.to)
@@ -594,6 +665,11 @@ async run(tabId, mode) {
     const tab = get().tabs.find((t) => t.id === tabId)
     if (!tab || !tab.connectionId) {
       useUiStore.getState().pushToast('error', 'Select a connection for this tab first.')
+      return
+    }
+    // table tabs have no SQL editor: "execute" re-applies the filter bar
+    if (tab.kind === 'browse' && tab.browseTarget) {
+      await get().applyFilters(tabId)
       return
     }
     const conn = useConnectionsStore.getState().connections.find((c) => c.id === tab.connectionId)

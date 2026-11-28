@@ -55,6 +55,7 @@ import {
 } from './metadata'
 import { streamExport } from './postgresExport'
 import { buildPgSsl, mapResultKind } from './postgresHelpers'
+import { buildBrowseSql, type FilterCondition } from '@shared/sql/filters'
 import type { DriverSession } from './DatabaseDriver'
 
 interface CursorSession {
@@ -783,14 +784,18 @@ async tableColumns(schema: string, table: string): Promise<TableColumnMeta[]> {
     }
   }
 
-  async browse(target: BrowseTarget, pageSize?: number, pageNumber?: number): Promise<ExecuteResult> {
+  async browse(
+    target: BrowseTarget,
+    pageSize?: number,
+    pageNumber?: number,
+    filters?: FilterCondition[]
+  ): Promise<ExecuteResult> {
     const size = Math.min(pageSize ?? DEFAULT_PAGE_SIZE, MAX_PAGE_SIZE)
     const page = Math.max(1, pageNumber ?? 1)
     const offset = (page - 1) * size
-    const schema = target.schema.replace(/"/g, '""')
-    const table = (target.table ?? (target as unknown as { name?: string }).name ?? '').replace(/"/g, '""')
-    const baseSql = `SELECT * FROM "${schema}"."${table}"`
-    const sql = `SELECT * FROM "${schema}"."${table}" LIMIT ${size} OFFSET ${offset}`
+    const table = target.table ?? (target as unknown as { name?: string }).name ?? ''
+    const baseSql = buildBrowseSql(target.schema, table, filters)
+    const sql = `${baseSql}\nLIMIT ${size} OFFSET ${offset}`
     const result = await this.execute(sql, { pageSize: size })
     result.totalRows = await this.countQueryRows(baseSql)
     if (result.page) {
