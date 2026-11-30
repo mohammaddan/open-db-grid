@@ -63,7 +63,9 @@ const api: RendererApi = {
     structure: (connectionId: string, target: BrowseTarget) =>
       ipcRenderer.invoke(IPC.explorerStructure, connectionId, target),
     searchTables: (connectionId: string, query: string) =>
-      ipcRenderer.invoke(IPC.explorerSearchTables, connectionId, query)
+      ipcRenderer.invoke(IPC.explorerSearchTables, connectionId, query),
+    foreignKeys: (connectionId: string, tableOids: number[]) =>
+      ipcRenderer.invoke(IPC.explorerForeignKeys, connectionId, tableOids)
   },
   txn: {
     status: (connectionId: string) => ipcRenderer.invoke(IPC.txnStatus, connectionId),

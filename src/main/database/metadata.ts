@@ -3,6 +3,7 @@
 // concatenated into SQL text.
 
 import type { QueryResultRow } from 'pg'
+import type { ForeignKeyRef, RelationForeignKey } from '@shared/models/result'
 import type {
   ExplorerNode,
   ExploreSource,
@@ -424,6 +425,94 @@ export function generateTableDdl(
     ddl += '\n' + indexes.map((idx) => (idx.definition.endsWith(';') ? idx.definition : idx.definition + ';')).join('\n') + '\n'
   }
   return ddl
+}
+
+/** Outgoing foreign keys of a table with their referenced table and columns. */
+export async function foreignKeysForTable(
+  q: SqlClient,
+  schema: string,
+  table: string
+): Promise<ForeignKeyRef[]> {
+  const res = await q.query<{
+    name: string
+    columns: string[]
+    ref_schema: string
+    ref_table: string
+    ref_columns: string[]
+  }>(
+    `SELECT con.conname AS name,
+            ARRAY(SELECT a.attname::text
+                    FROM unnest(con.conkey) WITH ORDINALITY k(attnum, ord)
+                    JOIN pg_attribute a ON a.attrelid = con.conrelid AND a.attnum = k.attnum
+                   ORDER BY k.ord) AS columns,
+            rn.nspname AS ref_schema,
+            rt.relname AS ref_table,
+            ARRAY(SELECT a.attname::text
+                    FROM unnest(con.confkey) WITH ORDINALITY k(attnum, ord)
+                    JOIN pg_attribute a ON a.attrelid = con.confrelid AND a.attnum = k.attnum
+                   ORDER BY k.ord) AS ref_columns
+       FROM pg_constraint con
+       JOIN pg_class t ON t.oid = con.conrelid
+       JOIN pg_namespace n ON n.oid = t.relnamespace
+       JOIN pg_class rt ON rt.oid = con.confrelid
+       JOIN pg_namespace rn ON rn.oid = rt.relnamespace
+      WHERE n.nspname = $1 AND t.relname = $2 AND con.contype = 'f'
+      ORDER BY con.conname`,
+    [schema, table]
+  )
+  return res.rows.map((r) => ({
+    name: r.name,
+    columns: r.columns,
+    refSchema: r.ref_schema,
+    refTable: r.ref_table,
+    refColumns: r.ref_columns
+  }))
+}
+
+/** Outgoing foreign keys of the given tables (by OID), with attnums so query
+ *  result columns (which carry table OID + attnum) can be matched to them. */
+export async function foreignKeysForRelations(
+  q: SqlClient,
+  tableOids: number[]
+): Promise<RelationForeignKey[]> {
+  const res = await q.query<{
+    table_oid: number
+    name: string
+    attnums: number[]
+    columns: string[]
+    ref_schema: string
+    ref_table: string
+    ref_columns: string[]
+  }>(
+    `SELECT con.conrelid::int AS table_oid,
+            con.conname AS name,
+            con.conkey::int[] AS attnums,
+            ARRAY(SELECT a.attname::text
+                    FROM unnest(con.conkey) WITH ORDINALITY k(attnum, ord)
+                    JOIN pg_attribute a ON a.attrelid = con.conrelid AND a.attnum = k.attnum
+                   ORDER BY k.ord) AS columns,
+            rn.nspname AS ref_schema,
+            rt.relname AS ref_table,
+            ARRAY(SELECT a.attname::text
+                    FROM unnest(con.confkey) WITH ORDINALITY k(attnum, ord)
+                    JOIN pg_attribute a ON a.attrelid = con.confrelid AND a.attnum = k.attnum
+                   ORDER BY k.ord) AS ref_columns
+       FROM pg_constraint con
+       JOIN pg_class rt ON rt.oid = con.confrelid
+       JOIN pg_namespace rn ON rn.oid = rt.relnamespace
+      WHERE con.contype = 'f' AND con.conrelid = ANY($1::oid[])
+      ORDER BY con.conname`,
+    [tableOids]
+  )
+  return res.rows.map((r) => ({
+    tableOid: Number(r.table_oid),
+    columnAttnums: r.attnums.map(Number),
+    name: r.name,
+    columns: r.columns,
+    refSchema: r.ref_schema,
+    refTable: r.ref_table,
+    refColumns: r.ref_columns
+  }))
 }
 
 export async function getTableStructure(

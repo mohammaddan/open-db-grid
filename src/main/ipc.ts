@@ -129,6 +129,9 @@ export function registerIpc(services: AppServices): void {
   handle(IPC.explorerSearchTables, async (connectionId: string, query: string) =>
     explorer.searchTables(connectionId, query)
   )
+  handle(IPC.explorerForeignKeys, async (connectionId: string, tableOids: number[]) =>
+    explorer.foreignKeys(connectionId, tableOids)
+  )
 
   // -- transactions --------------------------------------------------------
   handle(IPC.txnStatus, async (connectionId: string) => transactions.status(connectionId))

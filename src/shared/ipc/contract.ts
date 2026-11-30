@@ -2,7 +2,7 @@ import type { FilterCondition } from '../sql/filters'
 import type { IpcChannel } from './channels'
 import type { DbConnection, ConnectionGroup, ConnectionSaveRequest, ConnectionTestRequest, ConnectionTestResult, OpenConnectionInfo } from '../models/connection'
 import type { AppSettings } from '../models/settings'
-import type { ExecuteRequest, ExecuteResult, ExplainRequest, ExplainResult, QueryPage, QueryErrorInfo, CancelResult, ExportRequest, ExportResult } from '../models/result'
+import type { ExecuteRequest, ExecuteResult, ExplainRequest, ExplainResult, QueryPage, QueryErrorInfo, CancelResult, ExportRequest, ExportResult, RelationForeignKey } from '../models/result'
 import type {
   ExplorerNode,
   ExplorerChildrenRequest,
@@ -98,6 +98,7 @@ export interface RendererApi {
     ) => Promise<ExecuteResult>
     structure: (connectionId: string, target: BrowseTarget) => Promise<TableStructureInfo>
     searchTables: (connectionId: string, query: string) => Promise<TableSearchResult[]>
+    foreignKeys: (connectionId: string, tableOids: number[]) => Promise<RelationForeignKey[]>
   }
   txn: {
     status: (connectionId: string) => Promise<TransactionStatus>

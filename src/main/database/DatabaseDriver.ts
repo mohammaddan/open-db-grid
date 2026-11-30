@@ -17,7 +17,8 @@ import type {
   CancelResult,
   ExplainResult,
   ExportRequest,
-  ExportResult
+  ExportResult,
+  RelationForeignKey
 } from '@shared/models/result'
 import type {
   ExplorerNode,
@@ -79,6 +80,8 @@ export interface DriverSession {
   tableColumns(schema: string, table: string): Promise<TableColumnMeta[]>
   tableStructure(schema: string, table: string): Promise<TableStructureInfo>
   searchTables(query: string): Promise<TableSearchResult[]>
+  /** outgoing foreign keys of the given tables, for linking query results */
+  foreignKeysForTables(tableOids: number[]): Promise<RelationForeignKey[]>
   planForSelect(sql: string, resultColumnNames: string[]): Promise<SafeEditPlan>
   browse(
     target: BrowseTarget,

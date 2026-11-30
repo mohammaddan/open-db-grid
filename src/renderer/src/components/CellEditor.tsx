@@ -41,14 +41,32 @@ export function formatCell(value: unknown): string {
 const CELL_PREVIEW_LIMIT = 120
 
 export function ValueCell(
-  props: RenderCellProps<ResultRow> & { onOpenValue?: (rowKey: number, column: string) => void }
+  props: RenderCellProps<ResultRow> & {
+    onOpenValue?: (rowKey: number, column: string) => void
+    /** foreign-key cell: render the value as a link to the referenced row */
+    link?: { title: string; onFollow: (row: ResultRow) => void }
+  }
 ): JSX.Element {
-  const { row, column, onOpenValue } = props
+  const { row, column, onOpenValue, link } = props
   const value = row[column.key]
   const rowKey = row.__rowId
 
   if (value === null || value === undefined) {
     return <span className="cell-null">NULL</span>
+  }
+  if (link) {
+    return (
+      <span
+        className="cell-fk"
+        title={link.title}
+        onClick={(e) => {
+          e.stopPropagation()
+          link.onFollow(row)
+        }}
+      >
+        {formatCell(value)}
+      </span>
+    )
   }
   if (typeof value === 'boolean') {
     return <span className={value ? 'cell-true' : 'cell-false'}>{String(value)}</span>

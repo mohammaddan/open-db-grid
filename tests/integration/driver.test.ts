@@ -109,6 +109,38 @@ describe.skipIf(!hasPg)('Query execution + cursor paging', () => {
     expect(filtered.page?.rows.map((r) => r.id)).toContain(1000)
   })
 
+  it('returns outgoing foreign keys with a table browse', async () => {
+    const res = await session.browse({ schema: 'public', table: 'order_items' }, 10, 1)
+    expect(res.foreignKeys).toEqual([
+      expect.objectContaining({
+        columns: ['user_id'],
+        refSchema: 'public',
+        refTable: 'users',
+        refColumns: ['id']
+      })
+    ])
+    const users = await session.browse({ schema: 'public', table: 'users' }, 10, 1)
+    expect(users.foreignKeys).toEqual([])
+  })
+
+  it('tags query columns with their source table so FKs can be resolved', async () => {
+    const res = await session.execute(
+      'select oi.id as item_id, oi.user_id as buyer, u.name, 1 + 1 as two from order_items oi join users u on u.id = oi.user_id limit 3',
+      { pageSize: 50 }
+    )
+    const cols = res.page!.columns
+    const buyer = cols.find((c) => c.name === 'buyer')!
+    expect(buyer.tableOid).toBeGreaterThan(0)
+    expect(buyer.columnAttnum).toBeGreaterThan(0)
+    expect(cols.find((c) => c.name === 'two')!.tableOid).toBeUndefined()
+
+    const fks = await session.foreignKeysForTables(cols.map((c) => c.tableOid ?? 0))
+    const fk = fks.find((f) => f.tableOid === buyer.tableOid)!
+    expect(fk).toMatchObject({ refTable: 'users', refColumns: ['id'], columns: ['user_id'] })
+    expect(fk.columnAttnums).toEqual([buyer.columnAttnum])
+    if (res.sessionId) await session.closeSession(res.sessionId)
+  })
+
   it('reports rowsAffected for DML', async () => {
     const upd = await session.execute('update users set name = name where id <= 10')
     expect(upd.kind).toBe('DML')

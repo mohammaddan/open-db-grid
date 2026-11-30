@@ -29,7 +29,8 @@ import {
 import { useEditorStore, type EditorTab } from '@renderer/state/editor'
 import { useUiStore } from '@renderer/state/ui'
 import type { PendingEdit, QueryColumn } from '@shared/models/explorer'
-import type { ResultRow } from '@shared/models/result'
+import type { ForeignKeyRef, ResultRow } from '@shared/models/result'
+import type { FilterCondition } from '@shared/sql/filters'
 import {
   ValueCell,
   TextEditor,
@@ -203,6 +204,39 @@ export function ResultTable(props: Props): JSX.Element {
 
   const planEditable = tab.plan?.editable === true && allowEditing
 
+  // Foreign keys reachable from the result columns (table tabs: the browsed
+  // table's FKs; query tabs: FKs whose key columns all appear in the result).
+  // A column in several FKs links through the first (single-column FKs first).
+  const fkByColumn = useMemo(() => {
+    const map = new Map<string, ForeignKeyRef>()
+    if (!tab.connectionId) return map
+    const fks = [...(tab.result?.foreignKeys ?? [])].sort((a, b) => a.columns.length - b.columns.length)
+    for (const fk of fks) for (const c of fk.columns) if (!map.has(c)) map.set(c, fk)
+    return map
+  }, [tab.connectionId, tab.result?.foreignKeys])
+
+  /** open the referenced table filtered to the row this cell points at */
+  function followForeignKey(fk: ForeignKeyRef, row: ResultRow): void {
+    if (!tab.connectionId) return
+    const filters: FilterCondition[] = []
+    for (let i = 0; i < fk.columns.length; i++) {
+      const v = row[fk.columns[i]]
+      // MATCH SIMPLE: a NULL in any key column means no referenced row
+      if (v === null || v === undefined) return
+      filters.push({
+        id: `fk-${Date.now().toString(36)}-${i}`,
+        connector: 'AND',
+        column: fk.refColumns[i],
+        operator: '=',
+        value: typeof v === 'object' ? JSON.stringify(v) : String(v),
+        enabled: true
+      })
+    }
+    void useEditorStore
+      .getState()
+      .openBrowse(tab.connectionId, { schema: fk.refSchema, table: fk.refTable }, filters)
+  }
+
   const columns: Column<ResultRow>[] = useMemo(() => {
     const cols: Column<ResultRow>[] = [
       {
@@ -221,6 +255,10 @@ export function ResultTable(props: Props): JSX.Element {
       const isJson = isJsonType(qc?.dataType ?? '', qc?.typeOid)
       const isNum = isNumericType(qc?.dataType ?? '', qc?.typeOid)
       const isPk = tab.plan?.pkColumns.includes(name) ?? false
+      const fk = fkByColumn.get(name)
+      const fkTarget = fk
+        ? `${fk.refSchema}.${fk.refTable}(${fk.refColumns.join(', ')})`
+        : ''
       const rawType = qc?.dataType ?? ''
       const displayType =
         rawType && !rawType.startsWith('oid:')
@@ -255,6 +293,11 @@ export function ResultTable(props: Props): JSX.Element {
                   PK
                 </span>
               )}
+              {fk && (
+                <span className="badge-fk" title={`Foreign key → ${fkTarget}`}>
+                  FK
+                </span>
+              )}
               {displayType && (
                 <span className="badge-type" title={rawType || displayType}>
                   {displayType.slice(0, 9)}
@@ -263,14 +306,24 @@ export function ResultTable(props: Props): JSX.Element {
             </div>
           </div>
         ),
-        renderCell: (p) => <ValueCell {...p} onOpenValue={(rk, ck) => openViewer(rk, ck)} />,
+        renderCell: (p) => (
+          <ValueCell
+            {...p}
+            onOpenValue={(rk, ck) => openViewer(rk, ck)}
+            link={
+              fk
+                ? { title: `Open ${fkTarget} filtered to this value`, onFollow: (r) => followForeignKey(fk, r) }
+                : undefined
+            }
+          />
+        ),
         renderEditCell: (p: RenderEditCellProps<ResultRow>) =>
           wrapEditor(p, isBool, isJson, isNum)
       })
     }
     return cols
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [orderedColumns, resultColumns, widths, pendingCells, planEditable, tab.plan])
+  }, [orderedColumns, resultColumns, widths, pendingCells, planEditable, tab.plan, fkByColumn])
 
   function openViewer(rowKey: number, columnKey: string): void {
     const row = (page?.rows ?? []).find((r) => r.__rowId === rowKey)

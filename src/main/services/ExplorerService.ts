@@ -10,7 +10,7 @@ import type {
   TableStructureInfo,
   TableSearchResult
 } from '@shared/models/explorer'
-import type { ExecuteResult } from '@shared/models/result'
+import type { ExecuteResult, RelationForeignKey } from '@shared/models/result'
 import type { ExploreSource } from '@shared/models/explorer'
 import { ConnectionService } from './ConnectionService'
 
@@ -44,6 +44,11 @@ export class ExplorerService {
   async structure(connectionId: string, target: BrowseTarget): Promise<TableStructureInfo> {
     const session = await this.connections.ensureSession(connectionId)
     return session.tableStructure(target.schema, target.table)
+  }
+
+  async foreignKeys(connectionId: string, tableOids: number[]): Promise<RelationForeignKey[]> {
+    const session = await this.connections.ensureSession(connectionId)
+    return session.foreignKeysForTables(Array.isArray(tableOids) ? tableOids.map(Number) : [])
   }
 
   async searchTables(connectionId: string, query: string): Promise<TableSearchResult[]> {

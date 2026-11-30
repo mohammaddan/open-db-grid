@@ -28,7 +28,9 @@ import type {
   QueryColumn,
   QueryErrorInfo,
   QueryPage,
-  ResultRow
+  ResultRow,
+  ForeignKeyRef,
+  RelationForeignKey
 } from '@shared/models/result'
 import type {
   BrowseTarget,
@@ -51,7 +53,9 @@ import {
   columnsForTable,
   resolveVisibleSchema,
   getTableStructure,
-  searchTables
+  searchTables,
+  foreignKeysForTable,
+  foreignKeysForRelations
 } from './metadata'
 import { streamExport } from './postgresExport'
 import { buildPgSsl, mapResultKind } from './postgresHelpers'
@@ -248,7 +252,9 @@ export class PostgresDriverSession implements DriverSession {
       name: f.name,
       dataType: `oid:${f.dataTypeID}`,
       nullable: true,
-      typeOid: f.dataTypeID
+      typeOid: f.dataTypeID,
+      tableOid: f.tableID || undefined,
+      columnAttnum: f.columnID || undefined
     }))
   }
 
@@ -773,6 +779,31 @@ async tableColumns(schema: string, table: string): Promise<TableColumnMeta[]> {
     }
   }
 
+  /** outgoing FKs of a table; metadata is best-effort and never fails a browse */
+  private async foreignKeys(schema: string, table: string): Promise<ForeignKeyRef[]> {
+    const client = this.txnClient ?? (await this.pool.connect())
+    try {
+      return await foreignKeysForTable(client, schema, table)
+    } catch {
+      return []
+    } finally {
+      if (!this.txnClient) client.release()
+    }
+  }
+
+  async foreignKeysForTables(tableOids: number[]): Promise<RelationForeignKey[]> {
+    const oids = [...new Set(tableOids.filter((o) => Number.isInteger(o) && o > 0))]
+    if (oids.length === 0) return []
+    const client = this.txnClient ?? (await this.pool.connect())
+    try {
+      return await foreignKeysForRelations(client, oids)
+    } catch {
+      return []
+    } finally {
+      if (!this.txnClient) client.release()
+    }
+  }
+
   async searchTables(query: string): Promise<TableSearchResult[]> {
     const client = this.txnClient ?? (await this.pool.connect())
     try {
@@ -798,6 +829,7 @@ async tableColumns(schema: string, table: string): Promise<TableColumnMeta[]> {
     const sql = `${baseSql}\nLIMIT ${size} OFFSET ${offset}`
     const result = await this.execute(sql, { pageSize: size })
     result.totalRows = await this.countQueryRows(baseSql)
+    result.foreignKeys = await this.foreignKeys(target.schema, table)
     if (result.page) {
       result.page.rows = result.page.rows.map((r, i) => ({
         ...r,

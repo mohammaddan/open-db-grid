@@ -10,6 +10,10 @@ export interface QueryColumn {
   nullable: boolean
   /** pg_attribute.atttypid — allows renderer type-aware editing. */
   typeOid?: number
+  /** OID of the table this column comes from (0/undefined for expressions) */
+  tableOid?: number
+  /** attnum of the source column in that table */
+  columnAttnum?: number
 }
 
 export interface ResultRow {
@@ -46,6 +50,25 @@ export interface ExplainRequest {
   analyze: boolean
 }
 
+/** A foreign key of the browsed table, resolved to the table it references. */
+export interface ForeignKeyRef {
+  name: string
+  /** referencing columns in this table, in key order */
+  columns: string[]
+  refSchema: string
+  refTable: string
+  /** referenced columns, aligned with `columns` */
+  refColumns: string[]
+}
+
+/** A foreign key of some table, keyed by that table's OID and column attnums;
+ *  used to link query-result columns back to referenced tables. */
+export interface RelationForeignKey extends ForeignKeyRef {
+  tableOid: number
+  /** attnums of `columns`, aligned */
+  columnAttnums: number[]
+}
+
 export interface ExecuteResult {
   kind: ResultKind
   sql: string
@@ -63,6 +86,8 @@ export interface ExecuteResult {
   /** returned by script execution: results of each statement */
   statements?: ScriptStatementResult
   warning?: string
+  /** table browse only: outgoing foreign keys of the browsed table */
+  foreignKeys?: ForeignKeyRef[]
 }
 
 export interface ScriptStatementResult {

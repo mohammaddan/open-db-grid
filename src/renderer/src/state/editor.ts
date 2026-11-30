@@ -3,7 +3,9 @@ import type {
   ExecuteResult,
   QueryErrorInfo,
   QueryPage,
-  ExportFormat
+  ExportFormat,
+  ForeignKeyRef,
+  RelationForeignKey
 } from '@shared/models/result'
 import type { SafeEditPlan, PendingEdit, BrowseTarget } from '@shared/models/explorer'
 import { splitSqlStatements, statementsForSelection } from '@shared/sql/splitter'
@@ -66,7 +68,12 @@ interface EditorState {
   txnState: Record<string, 'none' | 'open'>
 
   newQueryTab: (connectionId?: string | null, sql?: string) => string
-  openBrowse: (connectionId: string, target: BrowseTarget) => Promise<void>
+  /** open (or focus) a table tab; `filters` replaces its filters when given */
+  openBrowse: (
+    connectionId: string,
+    target: BrowseTarget,
+    filters?: FilterCondition[]
+  ) => Promise<void>
   openStructure: (connectionId: string, target: BrowseTarget) => Promise<void>
   setViewMode: (tabId: string, mode: 'data' | 'structure') => void
   goToPage: (tabId: string, pageNumber: number, pageSize?: number) => Promise<void>
@@ -392,7 +399,7 @@ export const useEditorStore = create<EditorState>((set, get) => ({
     return id
   },
 
-  async openBrowse(connectionId, target) {
+  async openBrowse(connectionId, target, filters) {
     const database = currentDatabaseOf(connectionId)
     const existing = get().tabs.find(
       (t) =>
@@ -406,6 +413,7 @@ export const useEditorStore = create<EditorState>((set, get) => ({
         tabs: s.tabs.map((t) => (t.id === existing.id ? { ...t, viewMode: 'data' } : t))
       }))
       get().activate(existing.id)
+      if (filters) await get().applyFilters(existing.id, filters)
       return
     }
 
@@ -416,7 +424,7 @@ export const useEditorStore = create<EditorState>((set, get) => ({
       title: target.table,
       connectionId,
       database,
-      sql: `SELECT * FROM "${target.schema.replace(/"/g, '""')}"."${target.table.replace(/"/g, '""')}"`,
+      sql: buildBrowseSql(target.schema, target.table, filters),
       dirty: false,
       running: true,
       result: null,
@@ -428,8 +436,8 @@ export const useEditorStore = create<EditorState>((set, get) => ({
       pageNumber: 1,
       pageSize: 500,
       viewMode: 'data',
-      filters: [],
-      appliedFilters: []
+      filters: filters ?? [],
+      appliedFilters: filters ?? []
     }
     const connKey = scopeKey(connectionId, database)
     set((s) => ({
@@ -438,7 +446,7 @@ export const useEditorStore = create<EditorState>((set, get) => ({
       activeTabByConnection: { ...s.activeTabByConnection, [connKey]: id }
     }))
     try {
-      const result = await window.api.explorer.browse(connectionId, target, 500, 1)
+      const result = await window.api.explorer.browse(connectionId, target, 500, 1, filters)
       const plan = await fetchPlan(connectionId, tab.sql, result)
       set((s) => ({
         tabs: s.tabs.map((t) =>
@@ -810,8 +818,12 @@ async run(tabId, mode) {
 
       let plan: SafeEditPlan | null = null
       if (result.page) {
-        const stmtText = isMulti ? statements[0].text : statements[0].text
+        const stmtText = statements[0].text
+        // sequential on purpose: the result cursor already holds a pooled
+        // client, so don't ask the pool for two more at once
         plan = await fetchPlan(tab.connectionId, stmtText, result).catch(() => null)
+        const fks = await fetchResultForeignKeys(tab.connectionId, result)
+        if (fks.length > 0) result.foreignKeys = fks
       }
 
       set((s) => ({
@@ -959,6 +971,41 @@ async function fetchPlan(
   } catch {
     return null
   }
+}
+
+/**
+ * Link query-result columns to foreign keys: each column carries the OID and
+ * attnum of the table column it came from, so FKs whose every key column is
+ * present in the result become links (keyed by result column name).
+ */
+async function fetchResultForeignKeys(
+  connectionId: string,
+  result: ExecuteResult
+): Promise<ForeignKeyRef[]> {
+  const cols = result.page?.columns ?? result.columns ?? []
+  const oids = [...new Set(cols.map((c) => c.tableOid).filter((o): o is number => !!o))]
+  if (oids.length === 0) return []
+  let fks: RelationForeignKey[] = []
+  try {
+    fks = await window.api.explorer.foreignKeys(connectionId, oids)
+  } catch {
+    return []
+  }
+  const out: ForeignKeyRef[] = []
+  for (const fk of fks) {
+    const keys = fk.columnAttnums.map(
+      (att) => cols.find((c) => c.tableOid === fk.tableOid && c.columnAttnum === att)?.name
+    )
+    if (keys.some((k) => !k)) continue
+    out.push({
+      name: fk.name,
+      columns: keys as string[],
+      refSchema: fk.refSchema,
+      refTable: fk.refTable,
+      refColumns: fk.refColumns
+    })
+  }
+  return out
 }
 
 function appendPage(

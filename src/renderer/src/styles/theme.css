@@ -2181,6 +2181,15 @@
   color: #fbbf24;
   border: 1px solid rgba(245, 158, 11, 0.4);
 }
+.badge-fk {
+  font-size: 9px;
+  font-weight: 800;
+  padding: 1px 4px;
+  border-radius: 3px;
+  background: rgba(139, 92, 246, 0.2);
+  color: #c4b5fd;
+  border: 1px solid rgba(139, 92, 246, 0.45);
+}
 .badge-type {
   font-size: 9px;
   font-weight: 600;
@@ -2230,6 +2239,18 @@
 .cell-json:hover,
 .cell-long:hover {
   color: var(--accent);
+}
+
+.cell-fk {
+  color: #c4b5fd;
+  cursor: pointer;
+  text-decoration: underline;
+  text-decoration-color: rgba(196, 181, 253, 0.45);
+  text-underline-offset: 2px;
+}
+.cell-fk:hover {
+  color: var(--accent);
+  text-decoration-color: currentColor;
 }
 
 .cell-pending {
