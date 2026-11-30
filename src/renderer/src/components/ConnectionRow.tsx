@@ -1,5 +1,5 @@
 import { useDraggable, useDroppable } from '@dnd-kit/core'
-import { Server, ShieldCheck } from 'lucide-react'
+import { Pencil, Server, ShieldCheck } from 'lucide-react'
 import type { DbConnection, ConnectionColor } from '@shared/models/connection'
 
 interface Props {
@@ -11,6 +11,7 @@ interface Props {
   onSelect: () => void
   onDoubleClick: () => void
   onContextMenu: (e: React.MouseEvent) => void
+  onEdit: () => void
 }
 
 /** A connection row: draggable (move into a group) + droppable (move to its group). */
@@ -22,7 +23,8 @@ export function ConnectionRow({
   color,
   onSelect,
   onDoubleClick,
-  onContextMenu
+  onContextMenu,
+  onEdit
 }: Props): JSX.Element {
   const drag = useDraggable({
     id: connection.id,
@@ -68,6 +70,18 @@ export function ConnectionRow({
       {connection.production && <span className="tag prod">prod</span>}
       {connection.accessMode === 'read-only' && <span className="readonly-badge">read only</span>}
       {connected && <span className="badge">●</span>}
+      <button
+        className="row-edit"
+        title="Edit connection"
+        // keep the click from starting a drag or selecting the row
+        onPointerDown={(e) => e.stopPropagation()}
+        onClick={(e) => {
+          e.stopPropagation()
+          onEdit()
+        }}
+      >
+        <Pencil size={11} />
+      </button>
     </div>
   )
 }

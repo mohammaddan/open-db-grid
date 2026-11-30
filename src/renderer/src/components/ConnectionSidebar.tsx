@@ -11,7 +11,19 @@ import {
   closestCenter,
   type DragEndEvent
 } from '@dnd-kit/core'
-import { Plus, Search } from 'lucide-react'
+import {
+  Plus,
+  Search,
+  Plug,
+  Unplug,
+  SquareTerminal,
+  Pencil,
+  Copy,
+  TextCursorInput,
+  Trash2,
+  FolderPlus,
+  ChevronsDownUp
+} from 'lucide-react'
 import type { ConnectionGroup, DbConnection } from '@shared/models/connection'
 import { colorOf } from '@shared/models/connection'
 import { useConnectionsStore } from '@renderer/state/connections'
@@ -154,12 +166,21 @@ export function ConnectionSidebar(): JSX.Element {
   }
 
   const groupMenu = (g: ConnectionGroup): ContextMenuItem[] => [
-    { label: 'New Connection…', action: () => useUiStore.getState().openConnectionDialog(null) },
-    { label: 'New Group…', action: () => void promptGroup('New group', g.id) },
-    { label: 'Rename…', action: () => void promptRename(g) },
+    {
+      label: 'New Connection…',
+      icon: <Plus size={13} />,
+      action: () => useUiStore.getState().openConnectionDialog(null)
+    },
+    {
+      label: 'New Group…',
+      icon: <FolderPlus size={13} />,
+      action: () => void promptGroup('New group', g.id)
+    },
+    { label: 'Rename…', icon: <TextCursorInput size={13} />, action: () => void promptRename(g) },
     {
       separatorBefore: true,
       label: 'Delete group',
+      icon: <Trash2 size={13} />,
       danger: true,
       action: () => void deleteGroupDeep(g)
     }
@@ -168,23 +189,34 @@ export function ConnectionSidebar(): JSX.Element {
   const connMenu = (c: DbConnection): ContextMenuItem[] => {
     const connected = isOpen(c.id)
     const items: ContextMenuItem[] = connected
-      ? [{ label: 'Disconnect', action: () => void store.disconnect(c.id) }]
-      : [{ label: 'Connect', action: () => void store.connect(c.id) }]
+      ? [{ label: 'Disconnect', icon: <Unplug size={13} />, action: () => void store.disconnect(c.id) }]
+      : [{ label: 'Connect', icon: <Plug size={13} />, action: () => void store.connect(c.id) }]
     items.push(
       {
         label: 'New Query',
+        icon: <SquareTerminal size={13} />,
         action: () => void useEditorStore.getState().newQueryTab(c.id, '')
       },
       {
         separatorBefore: true,
         label: 'Edit Connection…',
+        icon: <Pencil size={13} />,
         action: () => useUiStore.getState().openConnectionDialog(c.id)
       },
-      { label: 'Duplicate', action: () => void store.duplicateConnection(c.id) },
-      { label: 'Rename…', action: () => void promptConnRename(c) },
+      {
+        label: 'Duplicate',
+        icon: <Copy size={13} />,
+        action: () => void store.duplicateConnection(c.id)
+      },
+      {
+        label: 'Rename…',
+        icon: <TextCursorInput size={13} />,
+        action: () => void promptConnRename(c)
+      },
       {
         separatorBefore: true,
         label: 'Delete Connection',
+        icon: <Trash2 size={13} />,
         danger: true,
         action: () =>
           useUiStore.getState().requestConfirm({
@@ -200,9 +232,22 @@ export function ConnectionSidebar(): JSX.Element {
   }
 
   const rootMenu = (): ContextMenuItem[] => [
-    { label: 'New Connection…', action: () => useUiStore.getState().openConnectionDialog(null) },
-    { label: 'New Group…', action: () => void promptGroup('New group', null) },
-    { separatorBefore: true, label: 'Collapse All', action: collapseAll }
+    {
+      label: 'New Connection…',
+      icon: <Plus size={13} />,
+      action: () => useUiStore.getState().openConnectionDialog(null)
+    },
+    {
+      label: 'New Group…',
+      icon: <FolderPlus size={13} />,
+      action: () => void promptGroup('New group', null)
+    },
+    {
+      separatorBefore: true,
+      label: 'Collapse All',
+      icon: <ChevronsDownUp size={13} />,
+      action: collapseAll
+    }
   ]
 
   function collapseAll(): void {
@@ -269,6 +314,7 @@ export function ConnectionSidebar(): JSX.Element {
         useExplorerStore.getState().setActiveConnection(conn.id)
       }}
       onContextMenu={(e) => open(e, connMenu(conn))}
+      onEdit={() => useUiStore.getState().openConnectionDialog(conn.id)}
     />
   )
 
@@ -316,7 +362,8 @@ export function ConnectionSidebar(): JSX.Element {
         />
       </div>
       <DndContext sensors={sensors} collisionDetection={closestCenter} onDragEnd={onDragEnd}>
-        <div className="tree">
+        {/* rows open their own menus (and stop propagation); empty space gets the root menu */}
+        <div className="tree" onContextMenu={(e) => open(e, rootMenu())}>
           <GroupRow
             group={{ id: '__root__', name: 'All Connections', parentId: null, collapsed: false, order: 0 }}
             depth={0}
