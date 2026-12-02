@@ -3,14 +3,15 @@
 // pending-changes model — cells only change after "Save changes".
 // Styled according to Concept 1: Obsidian Cyber Dark.
 
-import { useMemo, useState } from 'react'
+import { useEffect, useMemo, useRef, useState } from 'react'
 import {
   DataGrid,
   SelectColumn,
   type Column,
   type SortColumn,
   type RenderEditCellProps,
-  type CellMouseArgs
+  type CellMouseArgs,
+  type DataGridHandle
 } from 'react-data-grid'
 import 'react-data-grid/lib/styles.css'
 import {
@@ -24,9 +25,17 @@ import {
   ChevronRight,
   ChevronsLeft,
   ChevronsRight,
-  Loader2
+  Loader2,
+  Plus,
+  Trash2,
+  RotateCcw
 } from 'lucide-react'
-import { useEditorStore, type EditorTab } from '@renderer/state/editor'
+import {
+  useEditorStore,
+  pendingChangeCount,
+  describeChanges,
+  type EditorTab
+} from '@renderer/state/editor'
 import { useUiStore } from '@renderer/state/ui'
 import type { PendingEdit, QueryColumn } from '@shared/models/explorer'
 import type { ForeignKeyRef, ResultRow } from '@shared/models/result'
@@ -84,6 +93,13 @@ export function ResultTable(props: Props): JSX.Element {
   const goToPage = useEditorStore((s) => s.goToPage)
   const cancelRun = useEditorStore((s) => s.cancelRun)
   const changePageSize = useEditorStore((s) => s.changePageSize)
+  const addRow = useEditorStore((s) => s.addRow)
+  const deleteRows = useEditorStore((s) => s.deleteRows)
+  const restoreRows = useEditorStore((s) => s.restoreRows)
+  const gridRef = useRef<DataGridHandle>(null)
+  /** new row to focus once it has rendered */
+  const [focusRow, setFocusRow] = useState<number | null>(null)
+  const pendingTotal = pendingChangeCount(tab)
 
   const page = tab.result?.page ?? null
   const resultColumns: QueryColumn[] = page?.columns ?? tab.result?.columns ?? []
@@ -98,10 +114,10 @@ export function ResultTable(props: Props): JSX.Element {
   const showPagination = (totalRows !== undefined && totalRows > pageSize) || tab.hasMore || pageNumber > 1
 
   const handlePageChange = (targetPage: number) => {
-    if (tab.pending.length > 0) {
+    if (pendingTotal > 0) {
       useUiStore.getState().requestConfirm({
         title: 'Unsaved Changes',
-        message: `You have ${tab.pending.length} pending change(s) on this page. Leaving this page will discard them.`,
+        message: `You have ${pendingTotal} pending change(s) on this page. Leaving this page will discard them.`,
         confirmLabel: 'Discard & Change Page',
         danger: true,
         onConfirm: () => {
@@ -126,10 +142,10 @@ export function ResultTable(props: Props): JSX.Element {
 
   const handleSizeChange = (newSize: number) => {
     if (newSize === pageSize) return
-    if (tab.pending.length > 0) {
+    if (pendingTotal > 0) {
       useUiStore.getState().requestConfirm({
         title: 'Unsaved Changes',
-        message: `You have ${tab.pending.length} pending change(s) on this page. Changing page size will discard them.`,
+        message: `You have ${pendingTotal} pending change(s) on this page. Changing page size will discard them.`,
         confirmLabel: 'Discard & Change',
         danger: true,
         onConfirm: () => {
@@ -180,23 +196,34 @@ export function ResultTable(props: Props): JSX.Element {
   }, [page?.rows, filter, sortColumns])
 
   // overlay pending edits for display (the store rows stay pristine)
+  // new rows always sit at the bottom, outside search and sort, so a row
+  // being typed in never jumps away or disappears
   const displayRows = useMemo(() => {
-    if (tab.pending.length === 0) return baseRows
-    const byRow = new Map<number, PendingEdit[]>()
-    for (const p of tab.pending) {
-      const list = byRow.get(p.rowKey) ?? []
-      list.push(p)
-      byRow.set(p.rowKey, list)
+    const inserts = tab.inserts ?? []
+    let rows = baseRows
+    if (tab.pending.length > 0) {
+      const byRow = new Map<number, PendingEdit[]>()
+      for (const p of tab.pending) {
+        const list = byRow.get(p.rowKey) ?? []
+        list.push(p)
+        byRow.set(p.rowKey, list)
+      }
+      rows = baseRows.map((r) => {
+        const edits = byRow.get(r.__rowId)
+        if (!edits) return r
+        const out = { ...r }
+        for (const e of edits) out[e.column] = e.newValue
+        return out
+      })
     }
-    if (byRow.size === 0) return baseRows
-    return baseRows.map((r) => {
-      const edits = byRow.get(r.__rowId)
-      if (!edits) return r
-      const out = { ...r }
-      for (const e of edits) out[e.column] = e.newValue
-      return out
-    })
-  }, [baseRows, tab.pending])
+    if (inserts.length === 0) return rows
+    return [...rows, ...inserts.map((ins) => ({ ...ins.values, __rowId: ins.rowKey }) as ResultRow)]
+  }, [baseRows, tab.pending, tab.inserts])
+
+  const deletedKeys = useMemo(
+    () => new Set((tab.deletes ?? []).map((d) => d.rowKey)),
+    [tab.deletes]
+  )
 
   const pendingCells = useMemo(() => {
     const set = new Set<string>()
@@ -205,6 +232,53 @@ export function ResultTable(props: Props): JSX.Element {
   }, [tab.pending])
 
   const planEditable = tab.plan?.editable === true && allowEditing
+  /** the grid is locked while a save is in flight */
+  const canChange = planEditable && !tab.saving
+  const canInsert = canChange && !tab.plan?.insertBlockedReason
+  const selectedKeys = [...selectedRows].filter((k) => displayRows.some((r) => r.__rowId === k))
+  const selectionAllDeleted =
+    selectedKeys.length > 0 && selectedKeys.every((k) => deletedKeys.has(k))
+
+  function handleAddRow(): void {
+    if (!canInsert) return
+    setFocusRow(addRow(tab.id))
+  }
+
+  function handleDeleteSelected(): void {
+    if (!canChange || selectedKeys.length === 0) return
+    if (selectionAllDeleted) restoreRows(tab.id, selectedKeys)
+    else deleteRows(tab.id, selectedKeys)
+    // new rows that were removed outright can't stay selected
+    setSelectedRows(new Set(selectedKeys.filter((k) => k > 0)))
+  }
+
+  // forget selected rows that are gone (deleted on save, discarded new rows)
+  useEffect(() => {
+    if (selectedRows.size === 0) return
+    const present = new Set(displayRows.map((r) => r.__rowId))
+    if ([...selectedRows].some((k) => !present.has(k))) {
+      setSelectedRows(new Set([...selectedRows].filter((k) => present.has(k))))
+    }
+  }, [displayRows, selectedRows])
+
+  // start editing a freshly added row in its first column the user may fill
+  useEffect(() => {
+    if (focusRow === null) return
+    const rowIdx = displayRows.findIndex((r) => r.__rowId === focusRow)
+    if (rowIdx < 0) return
+    const colIdx = orderedColumns.findIndex((name) => {
+      const pc = tab.plan?.columns.find((c) => c.key === name)
+      return pc?.insertable && !pc.hasDefault
+    })
+    const firstInsertable = orderedColumns.findIndex(
+      (name) => tab.plan?.columns.find((c) => c.key === name)?.insertable
+    )
+    const idx = (colIdx >= 0 ? colIdx : Math.max(0, firstInsertable)) + 1 // +1: select column
+    gridRef.current?.scrollToCell({ rowIdx, idx })
+    gridRef.current?.setActivePosition({ rowIdx, idx }, { enableEditor: colIdx >= 0, shouldFocus: true })
+    setFocusRow(null)
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [focusRow, displayRows])
 
   // Foreign keys reachable from the result columns (table tabs: the browsed
   // table's FKs; query tabs: FKs whose key columns all appear in the result).
@@ -252,7 +326,8 @@ export function ResultTable(props: Props): JSX.Element {
     for (const name of orderedColumns) {
       const qc = resultColumns.find((c) => c.name === name)
       const planCol = tab.plan?.columns.find((c) => c.key === name)
-      const editable = planEditable && (planCol?.editable ?? false)
+      const updatable = canChange && (planCol?.editable ?? false)
+      const insertable = canChange && (planCol?.insertable ?? false)
       const isBool = isBooleanType(qc?.dataType ?? '', qc?.typeOid)
       const isJson = isJsonType(qc?.dataType ?? '', qc?.typeOid)
       const isNum = isNumericType(qc?.dataType ?? '', qc?.typeOid)
@@ -281,9 +356,18 @@ export function ResultTable(props: Props): JSX.Element {
         resizable: true,
         sortable: true,
         draggable: true,
-        editable,
+        // new rows take any real table column (PK included); existing rows
+        // only non-key columns, and never once marked for deletion
+        // our editors commit on blur themselves; the grid's own outside-click
+        // commit would unmount them first and lose what was typed
+        editorOptions: { commitOnOutsideClick: false },
+        editable: (row: ResultRow): boolean =>
+          row.__rowId < 0 ? insertable : updatable && !deletedKeys.has(row.__rowId),
         cellClass: (row: ResultRow): string =>
-          pendingCells.has(row.__rowId + ':' + name) ? 'cell-pending' : '',
+          pendingCells.has(row.__rowId + ':' + name) ||
+          (row.__rowId < 0 && Object.prototype.hasOwnProperty.call(row, name))
+            ? 'cell-pending'
+            : '',
         renderHeaderCell: () => (
           <div className="grid-header-cell">
             <span className="grid-header-title" title={name}>
@@ -308,7 +392,13 @@ export function ResultTable(props: Props): JSX.Element {
             </div>
           </div>
         ),
-        renderCell: (p) => (
+        renderCell: (p) =>
+          p.row.__rowId < 0 && !Object.prototype.hasOwnProperty.call(p.row, name) ? (
+            // left empty in a new row: the table decides (DEFAULT) or it is NULL
+            <span className={planCol?.hasDefault ? 'cell-default' : 'cell-null'}>
+              {planCol?.hasDefault ? 'DEFAULT' : planCol?.insertable === false ? '' : 'NULL'}
+            </span>
+          ) : (
           <ValueCell
             {...p}
             onOpenValue={(rk, ck) => openViewer(rk, ck)}
@@ -318,14 +408,14 @@ export function ResultTable(props: Props): JSX.Element {
                 : undefined
             }
           />
-        ),
+          ),
         renderEditCell: (p: RenderEditCellProps<ResultRow>) =>
           wrapEditor(p, isBool, isJson, isNum)
       })
     }
     return cols
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [orderedColumns, resultColumns, widths, pendingCells, planEditable, tab.plan, fkByColumn])
+  }, [orderedColumns, resultColumns, widths, pendingCells, canChange, deletedKeys, tab.plan, fkByColumn])
 
   function openViewer(rowKey: number, columnKey: string): void {
     const row = (page?.rows ?? []).find((r) => r.__rowId === rowKey)
@@ -344,15 +434,23 @@ export function ResultTable(props: Props): JSX.Element {
     const key = p.column.key
     const shared: RenderEditCellProps<ResultRow> = {
       ...p,
-      onRowChange: (row: ResultRow) => {
+      onRowChange: (row: ResultRow, commitChanges?: boolean) => {
         const oldValue = p.row[key]
         const newValue = row[key]
-        if (newValue === oldValue) return
-        const pkValues = (tab.plan?.pkColumns ?? []).map((pk) => ({
-          column: pk,
-          value: p.row[pk]
-        }))
-        props.onApplyEdit(p.row.__rowId, key, oldValue, newValue, pkValues)
+        if (newValue !== oldValue) {
+          const pkValues = (tab.plan?.pkColumns ?? []).map((pk) => ({
+            column: pk,
+            value: p.row[pk]
+          }))
+          props.onApplyEdit(p.row.__rowId, key, oldValue, newValue, pkValues)
+        }
+        // the grid only closes the editor itself through onRowsChange, which
+        // this pending-changes model doesn't use: close it on every commit
+        // refocus the cell only when the commit came from inside the grid
+        // (Enter), not from a blur caused by clicking elsewhere
+        if (commitChanges) {
+          p.onClose(false, gridRef.current?.element?.contains(document.activeElement) ?? false)
+        }
       }
     }
     if (isBool) return <BooleanEditor {...shared} />
@@ -464,8 +562,41 @@ export function ResultTable(props: Props): JSX.Element {
             Read-Only Result
           </span>
         )}
-        {planEditable && tab.pending.length === 0 && (
+        {planEditable && pendingTotal === 0 && (
           <span className="result-editable">Editable</span>
+        )}
+        {planEditable && (
+          <>
+            <button
+              className="btn"
+              onClick={handleAddRow}
+              disabled={!canInsert}
+              title={
+                tab.plan?.insertBlockedReason
+                  ? 'Cannot add rows here: ' + tab.plan.insertBlockedReason
+                  : 'Add a new row (Insert)'
+              }
+            >
+              <Plus size={12} /> Row
+            </button>
+            <button
+              className="btn"
+              onClick={handleDeleteSelected}
+              disabled={!canChange || selectedKeys.length === 0}
+              title={
+                selectedKeys.length === 0
+                  ? 'Select rows with the checkboxes to delete them'
+                  : selectionAllDeleted
+                  ? 'Keep the selected rows (undo delete)'
+                  : 'Mark the selected rows for deletion (Delete)'
+              }
+            >
+              {selectionAllDeleted ? <RotateCcw size={12} /> : <Trash2 size={12} />}
+              {selectionAllDeleted ? ' Restore' : ' Delete'}
+              {selectedKeys.length > 0 ? ` (${selectedKeys.length})` : ''}
+            </button>
+            <div className="sep" />
+          </>
         )}
 
         <button className="btn" onClick={copyCell} disabled={!lastCell} title="Copy cell">
@@ -513,10 +644,20 @@ export function ResultTable(props: Props): JSX.Element {
       <div className="result-body">
         {page ? (
           <DataGrid
+            ref={gridRef}
             className="result-grid rdg"
             columns={columns}
             rows={displayRows}
             rowKeyGetter={(r) => r.__rowId}
+            rowClass={(r) =>
+              [
+                r.__rowId < 0 ? 'row-new' : '',
+                deletedKeys.has(r.__rowId) ? 'row-deleted' : '',
+                tab.saveErrorRow === r.__rowId ? 'row-save-error' : ''
+              ]
+                .filter(Boolean)
+                .join(' ') || undefined
+            }
             selectedRows={selectedRows}
             onSelectedRowsChange={(rows: ReadonlySet<number>) => setSelectedRows(rows)}
             sortColumns={sortColumns}
@@ -537,6 +678,20 @@ export function ResultTable(props: Props): JSX.Element {
               if (args.row && args.column) setLastCell({ row: args.row, key: args.column.key })
             }}
             onCellKeyDown={(args, event) => {
+              if (args.mode === 'ACTIVE' && !event.ctrlKey && !event.metaKey && !event.altKey) {
+                if (event.key === 'Insert' && canInsert) {
+                  event.preventGridDefault()
+                  handleAddRow()
+                  return
+                }
+                // only rows ticked in the checkbox column: Delete on a lone
+                // cell must not silently remove its row
+                if (event.key === 'Delete' && canChange && selectedKeys.length > 0) {
+                  event.preventGridDefault()
+                  handleDeleteSelected()
+                  return
+                }
+              }
               if ((event.ctrlKey || event.metaKey) && event.key.toLowerCase() === 'c') {
                 const { row, column } = args
                 if (!row || !column) return
@@ -718,17 +873,24 @@ export function ResultTable(props: Props): JSX.Element {
       )}
 
       {/* Concept 1 Obsidian Cyber Pending Changes Dock */}
-      {tab.pending.length > 0 && (
+      {pendingTotal > 0 && (
         <div className="pending-dock">
           <span className="pending-count">
             <span className="dot" style={{ background: 'var(--warning)', boxShadow: '0 0 6px var(--warning)' }} />
-            {tab.pending.length} Pending Change{tab.pending.length === 1 ? '' : 's'}
+            {pendingTotal} Pending Change{pendingTotal === 1 ? '' : 's'}
+          </span>
+          <span className="result-meta muted">
+            {describeChanges({
+              inserts: tab.inserts ?? [],
+              deletes: tab.deletes ?? [],
+              updates: tab.pending
+            })}
           </span>
           <button
             className="btn primary cyber-btn"
             onClick={props.onSaveEdits}
             disabled={tab.saving}
-            title="Apply pending changes (parameterized UPDATE)"
+            title="Save all pending changes in one transaction"
           >
             {tab.saving ? (
               <>

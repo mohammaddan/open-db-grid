@@ -80,7 +80,15 @@ export interface EditPlanColumn {
   /** underlying table column name (after alias resolution) */
   column: string
   dataType: string
+  /** the result column is a real column of the source table */
+  fromTable?: boolean
+  /** existing rows: the cell may be updated (false for PK, generated and computed columns) */
   editable: boolean
+  /** new rows: a value may be supplied (false for generated / GENERATED ALWAYS columns) */
+  insertable?: boolean
+  /** the table supplies a value when the column is left out (DEFAULT, serial, identity, generated) */
+  hasDefault?: boolean
+  nullable?: boolean
 }
 
 export interface SafeEditPlan {
@@ -92,6 +100,9 @@ export interface SafeEditPlan {
   /** primary-key columns; edits are keyed on their values */
   pkColumns: string[]
   columns: EditPlanColumn[]
+  /** set when new rows cannot be inserted through this result (e.g. a
+   *  required column is missing from it); deleting still works */
+  insertBlockedReason?: string
 }
 
 export interface PendingEdit {
@@ -104,13 +115,41 @@ export interface PendingEdit {
   pkValues: Array<{ column: string; value: unknown }>
 }
 
+/** A new row added in the grid. Keyed by result column; a key that is absent
+ *  means DEFAULT, an explicit `null` means NULL. */
+export interface PendingInsert {
+  /** temporary negative row id, never collides with a real __rowId */
+  rowKey: number
+  values: Record<string, unknown>
+}
+
+/** An existing row marked for deletion, targeted by its full primary key. */
+export interface PendingDelete {
+  rowKey: number
+  pkValues: Array<{ column: string; value: unknown }>
+}
+
+/** Everything pending on one result, saved in a single transaction. */
+export interface RowChanges {
+  updates: PendingEdit[]
+  inserts: PendingInsert[]
+  deletes: PendingDelete[]
+}
+
 export interface SaveEditsResult {
   updated: number
+  inserted: number
+  deleted: number
   /** rows skipped because the pk row no longer exists */
   skipped: number
+  /** new rows as the server stored them (defaults, serials), keyed by result column */
+  insertedRows: Array<{ rowKey: number; row: Record<string, unknown> }>
   /** parameterized SQL executed (for display/debug); excludes secret values */
   executedStatements: string[]
+  /** set when the save failed; the whole batch was rolled back */
   firstError?: QueryErrorInfo
+  /** the row whose statement failed */
+  failedRowKey?: number
 }
 
 /**
@@ -147,6 +186,10 @@ export interface TableColumnMeta {
   position: number
   defaultValue?: string | null
   comment?: string | null
+  /** pg_attribute.attidentity: 'a' (ALWAYS), 'd' (BY DEFAULT) or '' */
+  identity?: string
+  /** stored generated column (GENERATED ALWAYS AS (...) STORED) */
+  generated?: boolean
 }
 
 export interface TableIndexInfo {

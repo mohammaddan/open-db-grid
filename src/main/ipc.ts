@@ -17,7 +17,7 @@ import { toQueryErrorInfo } from './database/errors'
 import type { IpcEnvelope } from '@shared/ipc/contract'
 import type { AppSettings } from '@shared/models/settings'
 import type { HistoryEntry, SavedQuery } from '@shared/models/history'
-import type { SafeEditPlan, PendingEdit } from '@shared/models/explorer'
+import type { SafeEditPlan, RowChanges } from '@shared/models/explorer'
 import type { ConnectionGroup } from '@shared/models/connection'
 
 export interface AppServices {
@@ -97,8 +97,8 @@ export function registerIpc(services: AppServices): void {
   handle(IPC.queryExport, async (req: ExportRequest) => queries.exportResult(req))
   handle(
     IPC.querySaveEdits,
-    async (connectionId: string, plan: SafeEditPlan, edits: PendingEdit[]) =>
-      queries.saveEdits(connectionId, plan, edits)
+    async (connectionId: string, plan: SafeEditPlan, changes: RowChanges) =>
+      queries.saveEdits(connectionId, plan, changes)
   )
 
   // -- explorer ------------------------------------------------------------

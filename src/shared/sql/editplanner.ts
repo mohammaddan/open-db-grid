@@ -20,6 +20,10 @@ export interface TableColumnInfo {
   dataType: string
   pk: boolean
   nullable: boolean
+  /** DEFAULT expression, serial, or identity: leaving the column out is fine */
+  hasDefault?: boolean
+  /** GENERATED ALWAYS (identity or stored expression): never written by us */
+  generatedAlways?: boolean
 }
 
 export interface EditPlanInput {
@@ -145,7 +149,11 @@ export async function planSafeEdit(input: EditPlanInput): Promise<SafeEditPlan> 
       key: rc.name,
       column: match?.name ?? rc.name,
       dataType: match?.dataType ?? rc.dataType,
-      editable: match !== undefined && !pkColumns.includes(match.name)
+      fromTable: match !== undefined,
+      editable: match !== undefined && !pkColumns.includes(match.name) && !match.generatedAlways,
+      insertable: match !== undefined && !match.generatedAlways,
+      hasDefault: match ? Boolean(match.hasDefault || match.generatedAlways) : false,
+      nullable: match?.nullable ?? true
     }
   })
 
@@ -156,16 +164,83 @@ export async function planSafeEdit(input: EditPlanInput): Promise<SafeEditPlan> 
       reason: `Result is missing primary-key column(s): ${missingPk.join(', ')}.`
     }
   }
-  if (!planColumns.some((c) => c.editable)) {
-    return { ...base, reason: 'Result contains only primary-key columns; nothing to edit safely.' }
-  }
+  // a PK-only result (e.g. a link table) has no updatable cells, but rows can
+  // still be inserted and deleted, so it stays editable
+
+  // a NOT NULL column without a default that the grid can't fill in makes
+  // every INSERT fail: say so up front instead of at save time
+  const resultNames = new Set(input.resultColumns.map((rc) => rc.name))
+  const missingRequired = columns.filter(
+    (c) => !c.nullable && !c.hasDefault && !c.generatedAlways && !resultNames.has(c.name)
+  )
+  const insertBlockedReason =
+    missingRequired.length > 0
+      ? `Required column(s) not in the result: ${missingRequired.map((c) => c.name).join(', ')}.`
+      : undefined
 
   return {
     editable: true,
     schema: schema,
     table: scan.table,
     pkColumns,
-    columns: planColumns
+    columns: planColumns,
+    ...(insertBlockedReason ? { insertBlockedReason } : {})
+  }
+}
+
+const quoteIdent = (ident: string): string => `"${ident.replace(/"/g, '""')}"`
+
+/** RETURNING list mapping table columns back to result keys, so a saved row
+ *  can be merged straight into the grid. */
+function returningList(returning: Array<{ key: string; column: string }>): string {
+  if (returning.length === 0) return ''
+  return (
+    ' RETURNING ' +
+    returning
+      .map((r) =>
+        r.key === r.column ? quoteIdent(r.column) : `${quoteIdent(r.column)} AS ${quoteIdent(r.key)}`
+      )
+      .join(', ')
+  )
+}
+
+/**
+ * Parameterized INSERT for one new row. Columns left out take their DEFAULT;
+ * with no columns at all it is `DEFAULT VALUES`.
+ */
+export function buildParameterizedInsert(
+  schema: string,
+  table: string,
+  values: Array<{ column: string; value: unknown }>,
+  returning: Array<{ key: string; column: string }> = []
+): { sql: string; params: unknown[] } {
+  const target = `${quoteIdent(schema)}.${quoteIdent(table)}`
+  const ret = returningList(returning)
+  if (values.length === 0) return { sql: `INSERT INTO ${target} DEFAULT VALUES${ret}`, params: [] }
+  const cols = values.map((v) => quoteIdent(v.column)).join(', ')
+  const placeholders = values.map((_, i) => `$${i + 1}`).join(', ')
+  return {
+    sql: `INSERT INTO ${target} (${cols}) VALUES (${placeholders})${ret}`,
+    params: values.map((v) => v.value)
+  }
+}
+
+/**
+ * Parameterized DELETE of exactly one row, keyed by its full primary key.
+ * Returns null when a key value is missing: never delete by a partial key.
+ */
+export function buildParameterizedDelete(
+  schema: string,
+  table: string,
+  pkValues: Array<{ column: string; value: unknown }>
+): { sql: string; params: unknown[] } | null {
+  if (pkValues.length === 0 || pkValues.some((pv) => pv.value === null || pv.value === undefined)) {
+    return null
+  }
+  const wheres = pkValues.map((pv, i) => `${quoteIdent(pv.column)} = $${i + 1}`)
+  return {
+    sql: `DELETE FROM ${quoteIdent(schema)}.${quoteIdent(table)} WHERE ${wheres.join(' AND ')}`,
+    params: pkValues.map((pv) => pv.value)
   }
 }
 

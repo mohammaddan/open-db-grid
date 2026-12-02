@@ -37,6 +37,7 @@ import type {
   ExploreSource,
   ExplorerNode,
   PendingEdit,
+  RowChanges,
   SafeEditPlan,
   SaveEditsResult,
   TableColumnMeta,
@@ -48,7 +49,12 @@ import { DatabaseError, toQueryErrorInfo } from './errors'
 import { createSshTunnel } from './ssh'
 import { classifyStatement, transactionControl } from '@shared/sql/classifier'
 import type { TransactionControl } from '@shared/sql/classifier'
-import { planSafeEdit, buildParameterizedUpdate } from '@shared/sql/editplanner'
+import {
+  planSafeEdit,
+  buildParameterizedUpdate,
+  buildParameterizedInsert,
+  buildParameterizedDelete
+} from '@shared/sql/editplanner'
 import {
   explorePostgres,
   columnsForTable,
@@ -670,10 +676,10 @@ export class PostgresDriverSession implements DriverSession {
   }
 
   // -------------------------------------------------------------------------
-  // Safe result editing — parameterized UPDATEs, PK-verified
+  // Safe result editing: parameterized UPDATE/INSERT/DELETE, PK-verified
   // -------------------------------------------------------------------------
 
-  async saveEdits(plan: SafeEditPlan, edits: PendingEdit[]): Promise<SaveEditsResult> {
+  async saveEdits(plan: SafeEditPlan, changes: RowChanges): Promise<SaveEditsResult> {
     if (this.readOnly) {
       throw {
         message: 'This connection is read-only — data changes are not allowed.',
@@ -685,56 +691,124 @@ export class PostgresDriverSession implements DriverSession {
       throw new DatabaseError({ message: 'Result is not safely editable: ' + (plan.reason ?? 'no plan') })
     }
 
+    const schema = plan.schema
+    const table = plan.table
     const usedPk = new Set(plan.pkColumns)
+    const fullPk = (
+      pkValues: Array<{ column: string; value: unknown }>
+    ): Array<{ column: string; value: unknown }> | null => {
+      const vals = pkValues.filter(
+        (pv) => usedPk.has(pv.column) && pv.value !== null && pv.value !== undefined
+      )
+      return vals.length === usedPk.size ? vals : null
+    }
+
+    const deletedKeys = new Set(changes.deletes.map((d) => d.rowKey))
     const groups = new Map<number, PendingEdit[]>()
-    for (const edit of edits) {
+    for (const edit of changes.updates) {
+      if (deletedKeys.has(edit.rowKey)) continue // the row goes away anyway
       const arr = groups.get(edit.rowKey) ?? []
       arr.push(edit)
       groups.set(edit.rowKey, arr)
     }
+    const returning = plan.columns
+      .filter((c) => c.fromTable === true)
+      .map((c) => ({ key: c.key, column: c.column }))
+    const insertableByKey = new Map(plan.columns.map((c) => [c.key, c]))
 
     const executedStatements: string[] = []
+    const insertedRows: SaveEditsResult['insertedRows'] = []
     let updated = 0
+    let inserted = 0
+    let deleted = 0
     let skipped = 0
-    let firstError: QueryErrorInfo | undefined
+    let currentRowKey: number | undefined
 
+    // One unit of work: all of it lands or none of it does. Inside the user's
+    // own transaction a savepoint keeps a failed save from aborting it.
+    const inUserTxn = this.txnClient !== null
     const client = this.txnClient ?? (await this.pool.connect())
     try {
-      for (const [rowKey, rowEdits] of groups) {
-        const pkValues = rowEdits[0].pkValues.filter(
-          (pv) => usedPk.has(pv.column) && pv.value !== null && pv.value !== undefined
-        )
-        if (pkValues.length < usedPk.size) {
-          skipped++
-          continue
+      await client.query(inUserTxn ? 'SAVEPOINT odg_save_changes' : 'BEGIN')
+      try {
+        // deletes first: they can free unique values the other changes reuse
+        for (const del of changes.deletes) {
+          currentRowKey = del.rowKey
+          const pk = fullPk(del.pkValues)
+          const stmt = pk ? buildParameterizedDelete(schema, table, pk) : null
+          if (!stmt) {
+            skipped++
+            continue
+          }
+          executedStatements.push(stmt.sql)
+          const res = await client.query(stmt.sql, stmt.params)
+          if (res.rowCount === 1) deleted++
+          else skipped++
         }
-        const setCols = rowEdits.map((e) => ({ column: planResolveColumn(plan, e.column), newValue: e.newValue }))
-        const stmt = buildParameterizedUpdate(plan.schema, plan.table, setCols, pkValues)
-        if (!stmt) {
-          skipped++
-          continue
-        }
-        try {
+
+        for (const [rowKey, rowEdits] of groups) {
+          currentRowKey = rowKey
+          const pk = fullPk(rowEdits[0].pkValues)
+          const setCols = rowEdits.map((e) => ({ column: planResolveColumn(plan, e.column), newValue: e.newValue }))
+          const stmt = pk ? buildParameterizedUpdate(schema, table, setCols, pk) : null
+          if (!stmt) {
+            skipped++
+            continue
+          }
+          executedStatements.push(stmt.sql)
           const res = await client.query(stmt.sql, stmt.params)
           if (res.rowCount === 1) updated++
           else skipped++
-          executedStatements.push(stmt.sql)
-        } catch (err) {
-          firstError = toQueryErrorInfo(err)
-          executedStatements.push(stmt.sql)
-          break
         }
-        void rowKey
+
+        for (const ins of changes.inserts) {
+          currentRowKey = ins.rowKey
+          const values = Object.entries(ins.values)
+            .filter(([key]) => insertableByKey.get(key)?.insertable === true)
+            .map(([key, value]) => ({ column: planResolveColumn(plan, key), value }))
+          const stmt = buildParameterizedInsert(schema, table, values, returning)
+          executedStatements.push(stmt.sql)
+          const res = await client.query(stmt.sql, stmt.params)
+          inserted += res.rowCount ?? 0
+          insertedRows.push({ rowKey: ins.rowKey, row: res.rows[0] ?? {} })
+        }
+        currentRowKey = undefined
+
+        await client.query(inUserTxn ? 'RELEASE SAVEPOINT odg_save_changes' : 'COMMIT')
+      } catch (err) {
+        if (inUserTxn) {
+          await client.query('ROLLBACK TO SAVEPOINT odg_save_changes').catch(() => undefined)
+          await client.query('RELEASE SAVEPOINT odg_save_changes').catch(() => undefined)
+        } else {
+          await client.query('ROLLBACK').catch(() => undefined)
+        }
+        return {
+          updated: 0,
+          inserted: 0,
+          deleted: 0,
+          skipped: 0,
+          insertedRows: [],
+          executedStatements,
+          firstError: toQueryErrorInfo(err),
+          failedRowKey: currentRowKey
+        }
       }
-      if (!this.txnClient) await client.query('COMMIT')
     } catch (err) {
-      firstError = toQueryErrorInfo(err)
-      if (!this.txnClient) await client.query('ROLLBACK').catch(() => undefined)
+      // SAVEPOINT / BEGIN itself failed (e.g. the user's transaction is aborted)
+      return {
+        updated: 0,
+        inserted: 0,
+        deleted: 0,
+        skipped: 0,
+        insertedRows: [],
+        executedStatements,
+        firstError: toQueryErrorInfo(err)
+      }
     } finally {
-      if (!this.txnClient) client.release()
+      if (!inUserTxn) client.release()
     }
 
-    return { updated, skipped, executedStatements, firstError }
+    return { updated, inserted, deleted, skipped, insertedRows, executedStatements }
   }
 
   // -------------------------------------------------------------------------
@@ -798,7 +872,9 @@ async tableColumns(schema: string, table: string): Promise<TableColumnMeta[]> {
               name: c.name,
               dataType: c.dataType,
               pk: c.isPk,
-              nullable: c.nullable
+              nullable: c.nullable,
+              hasDefault: (c.defaultValue ?? null) !== null || c.identity === 'd',
+              generatedAlways: c.identity === 'a' || c.generated === true
             }))
           }
         } catch {

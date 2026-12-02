@@ -8,7 +8,7 @@ import type {
 } from '@shared/models/connection'
 import type { ExecuteRequest, ExplainRequest, ExportRequest } from '@shared/models/result'
 import type { ExplorerChildrenRequest, BrowseTarget } from '@shared/models/explorer'
-import type { SafeEditPlan, PendingEdit } from '@shared/models/explorer'
+import type { SafeEditPlan, RowChanges } from '@shared/models/explorer'
 import type { AppSettings } from '@shared/models/settings'
 import type { SavedQuery } from '@shared/models/history'
 
@@ -56,8 +56,8 @@ const api: RendererApi = {
     close: (connectionId: string, sessionId: string) =>
       call(IPC.queryClose, connectionId, sessionId),
     exportResult: (req: ExportRequest) => call(IPC.queryExport, req),
-    saveEdits: (connectionId: string, plan: SafeEditPlan, edits: PendingEdit[]) =>
-      call(IPC.querySaveEdits, connectionId, plan, edits)
+    saveEdits: (connectionId: string, plan: SafeEditPlan, changes: RowChanges) =>
+      call(IPC.querySaveEdits, connectionId, plan, changes)
   },
   explorer: {
     children: (req: ExplorerChildrenRequest) => call(IPC.explorerChildren, req),

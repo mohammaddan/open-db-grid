@@ -7,7 +7,15 @@ import type {
   ForeignKeyRef,
   RelationForeignKey
 } from '@shared/models/result'
-import type { SafeEditPlan, PendingEdit, BrowseTarget } from '@shared/models/explorer'
+import type {
+  SafeEditPlan,
+  PendingEdit,
+  PendingInsert,
+  PendingDelete,
+  RowChanges,
+  SaveEditsResult,
+  BrowseTarget
+} from '@shared/models/explorer'
 import { splitSqlStatements, statementsForSelection, type SplitStatement } from '@shared/sql/splitter'
 import { assessStatements } from '@shared/sql/safety'
 import { locateError } from '@shared/sql/errorLocation'
@@ -40,7 +48,14 @@ export interface EditorTab {
   error: QueryErrorInfo | null
   plan: SafeEditPlan | null
   hasMore: boolean
+  /** pending cell edits of existing rows */
   pending: PendingEdit[]
+  /** new rows added in the grid, not yet saved */
+  inserts?: PendingInsert[]
+  /** existing rows marked for deletion, not yet saved */
+  deletes?: PendingDelete[]
+  /** row whose statement made the last save fail (highlighted in the grid) */
+  saveErrorRow?: number
   browseTarget: BrowseTarget | null
   pageNumber: number
   pageSize: number
@@ -50,6 +65,38 @@ export interface EditorTab {
   /** filters the current browse result was loaded with (used for paging) */
   appliedFilters: FilterCondition[]
 }
+
+/** cleared pending state: cell edits, new rows, deletions */
+export const NO_PENDING = {
+  pending: [] as PendingEdit[],
+  inserts: [] as PendingInsert[],
+  deletes: [] as PendingDelete[],
+  saveErrorRow: undefined as number | undefined
+}
+
+/** number of unsaved grid changes on a tab */
+export function pendingChangeCount(tab: EditorTab): number {
+  return tab.pending.length + (tab.inserts?.length ?? 0) + (tab.deletes?.length ?? 0)
+}
+
+/** "1 insert, 3 deletes, 2 updates" */
+export function describeChanges(c: {
+  inserts: unknown[]
+  deletes: unknown[]
+  updates: Array<{ rowKey: number }>
+}): string {
+  const updatedRows = new Set(c.updates.map((u) => u.rowKey)).size
+  const part = (n: number, word: string): string => (n > 0 ? `${n} ${word}${n === 1 ? '' : 's'}` : '')
+  return (
+    [part(c.inserts.length, 'insert'), part(updatedRows, 'update'), part(c.deletes.length, 'delete')]
+      .filter(Boolean)
+      .join(', ') || 'no changes'
+  )
+}
+
+let newRowCounter = 0
+/** ids for rows saved from the grid; positive, far above any cursor position */
+let savedRowCounter = 1e12
 
 export type RunMode = 'current' | 'selection' | 'all'
 
@@ -100,6 +147,10 @@ interface EditorState {
     pkValues: Array<{ column: string; value: unknown }>
   ) => void
   discardEdits: (tabId: string) => void
+  /** add an empty new row; returns its temporary (negative) row key */
+  addRow: (tabId: string) => number
+  deleteRows: (tabId: string, rowKeys: number[]) => void
+  restoreRows: (tabId: string, rowKeys: number[]) => void
   saveEdits: (tabId: string) => Promise<void>
   refreshTxnState: (connectionId: string) => Promise<void>
   beginTxn: (connectionId: string) => Promise<void>
@@ -159,7 +210,7 @@ function loadPersistedState(): {
       error: null,
       plan: null,
       hasMore: false,
-      pending: [],
+      ...NO_PENDING,
       browseTarget: t.browseTarget ?? null,
       pageNumber: t.pageNumber ?? 1,
       pageSize: t.pageSize ?? 500,
@@ -282,7 +333,7 @@ export const useEditorStore = create<EditorState>((set, get) => ({
       set((s) => ({
         tabs: s.tabs.map((t) =>
           t.id === tabId
-            ? { ...t, running: false, result, plan, pending: [], hasMore: result.page?.hasMore ?? false }
+            ? { ...t, running: false, result, plan, ...NO_PENDING, hasMore: result.page?.hasMore ?? false }
             : t
         )
       }))
@@ -388,7 +439,7 @@ export const useEditorStore = create<EditorState>((set, get) => ({
       error: null,
       plan: null,
       hasMore: false,
-      pending: [],
+      ...NO_PENDING,
       browseTarget: null,
       pageNumber: 1,
       pageSize: 500,
@@ -437,7 +488,7 @@ export const useEditorStore = create<EditorState>((set, get) => ({
       error: null,
       plan: null,
       hasMore: false,
-      pending: [],
+      ...NO_PENDING,
       browseTarget: target,
       pageNumber: 1,
       pageSize: 500,
@@ -501,7 +552,7 @@ export const useEditorStore = create<EditorState>((set, get) => ({
       error: null,
       plan: null,
       hasMore: false,
-      pending: [],
+      ...NO_PENDING,
       browseTarget: target,
       pageNumber: 1,
       pageSize: 500,
@@ -707,7 +758,7 @@ async cancelRun(tabId) {
       set((s) => ({
         tabs: s.tabs.map((t) =>
           t.id === tabId
-            ? { ...t, running: false, result, plan: p, hasMore: false, error: null, pending: [] }
+            ? { ...t, running: false, result, plan: p, hasMore: false, error: null, ...NO_PENDING }
             : t
         )
       }))
@@ -824,6 +875,13 @@ applyEdit(tabId, rowKey, column, oldValue, newValue, pkValues) {
     set((s) => ({
       tabs: s.tabs.map((t) => {
         if (t.id !== tabId) return t
+        if (rowKey < 0) {
+          // a new row: the value goes into its INSERT
+          const inserts = (t.inserts ?? []).map((ins) =>
+            ins.rowKey === rowKey ? { ...ins, values: { ...ins.values, [column]: newValue } } : ins
+          )
+          return { ...t, inserts, saveErrorRow: undefined }
+        }
         const pending = t.pending.filter((p) => !(p.rowKey === rowKey && p.column === column))
         pending.push({ rowKey, column, oldValue, newValue, pkValues })
         let result = t.result ? { ...t.result } : null
@@ -850,43 +908,166 @@ applyEdit(tabId, rowKey, column, oldValue, newValue, pkValues) {
             return row
           })
         }
-        return { ...t, pending: [], result }
+        return { ...t, ...NO_PENDING, result }
       })
+    }))
+  },
+
+  addRow(tabId) {
+    const rowKey = -++newRowCounter
+    set((s) => ({
+      tabs: s.tabs.map((t) =>
+        t.id === tabId ? { ...t, inserts: [...(t.inserts ?? []), { rowKey, values: {} }] } : t
+      )
+    }))
+    return rowKey
+  },
+
+  deleteRows(tabId, rowKeys) {
+    const keys = new Set(rowKeys)
+    set((s) => ({
+      tabs: s.tabs.map((t) => {
+        if (t.id !== tabId || !t.plan?.editable) return t
+        // a new row that was never saved simply disappears
+        const inserts = (t.inserts ?? []).filter((ins) => !keys.has(ins.rowKey))
+        const deletes = [...(t.deletes ?? [])]
+        const already = new Set(deletes.map((d) => d.rowKey))
+        const rows = t.result?.page?.rows ?? []
+        const pkColumns = t.plan.pkColumns
+        // pending cell edits of a deleted row are dropped and their old
+        // values restored, so "Restore" brings back the row as it was
+        const dropped = t.pending.filter((p) => keys.has(p.rowKey))
+        const restored = rows.map((r) => {
+          const edits = dropped.filter((p) => p.rowKey === r.__rowId)
+          if (edits.length === 0) return r
+          const row = { ...r }
+          for (const e of edits) row[e.column] = e.oldValue
+          return row
+        })
+        for (const r of restored) {
+          if (!keys.has(r.__rowId) || already.has(r.__rowId)) continue
+          deletes.push({
+            rowKey: r.__rowId,
+            pkValues: pkColumns.map((pk) => ({ column: pk, value: r[pk] }))
+          })
+        }
+        const result =
+          t.result?.page && dropped.length > 0
+            ? { ...t.result, page: { ...t.result.page, rows: restored } }
+            : t.result
+        return {
+          ...t,
+          result,
+          inserts,
+          deletes,
+          pending: t.pending.filter((p) => !keys.has(p.rowKey)),
+          saveErrorRow: undefined
+        }
+      })
+    }))
+  },
+
+  restoreRows(tabId, rowKeys) {
+    const keys = new Set(rowKeys)
+    set((s) => ({
+      tabs: s.tabs.map((t) =>
+        t.id === tabId
+          ? { ...t, deletes: (t.deletes ?? []).filter((d) => !keys.has(d.rowKey)) }
+          : t
+      )
     }))
   },
 
   async saveEdits(tabId) {
     const tab = get().tabs.find((t) => t.id === tabId)
-    if (!tab?.connectionId || tab.pending.length === 0) return
-    if (!tab.plan?.editable) {
+    if (!tab?.connectionId || pendingChangeCount(tab) === 0) return
+    const plan = tab.plan
+    if (!plan?.editable) {
       useUiStore.getState().pushToast(
         'error',
-        'Result is not editable: ' + (tab.plan?.reason ?? 'unknown reason.')
+        'Result is not editable: ' + (plan?.reason ?? 'unknown reason.')
       )
       return
     }
     if (tab.saving) return
+    const connectionId = tab.connectionId
+    const conn = useConnectionsStore.getState().connections.find((c) => c.id === connectionId)
+    const readOnly =
+      (useConnectionsStore.getState().openInfo[connectionId]?.readOnly ?? false) ||
+      conn?.accessMode === 'read-only'
+    if (readOnly) {
+      useUiStore
+        .getState()
+        .pushToast('error', 'This connection is read-only: data changes are not allowed.')
+      return
+    }
+
+    // captured now: the grid is locked while saving, so nothing changes under us
+    const changes: RowChanges = {
+      updates: tab.pending,
+      inserts: tab.inserts ?? [],
+      deletes: tab.deletes ?? []
+    }
+    const summary = describeChanges(changes)
+    const target = `${plan.schema}.${plan.table}`
+
     const setSaving = (saving: boolean): void =>
       set((s) => ({ tabs: s.tabs.map((t) => (t.id === tabId ? { ...t, saving } : t)) }))
-    setSaving(true)
-    try {
-      const res = await window.api.query.saveEdits(tab.connectionId, tab.plan, tab.pending)
-      set((s) => ({
-        tabs: s.tabs.map((t) => (t.id === tabId ? { ...t, pending: [], dirty: false } : t))
-      }))
-      if (res.firstError) {
-        useUiStore.getState().pushToast(
-          'error',
-          'Saved ' + res.updated + ' row(s); ' + res.skipped + ' skipped. Error: ' + res.firstError.message
-        )
-      } else {
-        useUiStore.getState().pushToast('success', 'Saved ' + res.updated + ' change(s).')
+    const go = async (): Promise<void> => {
+      setSaving(true)
+      try {
+        const res = await window.api.query.saveEdits(connectionId, plan, changes)
+        if (res.firstError) {
+          // the batch was rolled back: keep everything pending so it can be fixed
+          set((s) => ({
+            tabs: s.tabs.map((t) => (t.id === tabId ? { ...t, saveErrorRow: res.failedRowKey } : t))
+          }))
+          useUiStore
+            .getState()
+            .pushToast('error', 'Nothing was saved: ' + res.firstError.message)
+          return
+        }
+        set((s) => ({
+          tabs: s.tabs.map((t) => (t.id === tabId ? applySaved(t, changes, res) : t))
+        }))
+        const parts = [
+          res.inserted > 0 ? `${res.inserted} inserted` : '',
+          res.updated > 0 ? `${res.updated} updated` : '',
+          res.deleted > 0 ? `${res.deleted} deleted` : ''
+        ].filter(Boolean)
+        const skipped =
+          res.skipped > 0 ? ` ${res.skipped} row(s) no longer matched and were skipped.` : ''
+        useUiStore
+          .getState()
+          .pushToast(
+            res.skipped > 0 ? 'info' : 'success',
+            (parts.length > 0 ? 'Saved: ' + parts.join(', ') + '.' : 'Nothing changed.') + skipped
+          )
+      } catch (err) {
+        useUiStore.getState().pushToast('error', extractApiError(err).message)
+      } finally {
+        setSaving(false)
+        void get().refreshTxnState(connectionId)
       }
-    } catch (err) {
-      useUiStore.getState().pushToast('error', extractApiError(err).message)
-    } finally {
-      setSaving(false)
     }
+
+    const settings = useSettingsStore.getState().settings
+    const needsConfirm =
+      conn?.production === true ||
+      (settings.protection.confirmDangerous && changes.deletes.length > 0)
+    if (needsConfirm) {
+      useUiStore.getState().requestConfirm({
+        title: conn?.production
+          ? `Save to production: ${conn.name}?`
+          : `Delete ${changes.deletes.length} row${changes.deletes.length === 1 ? '' : 's'}?`,
+        message: `${summary} on ${target}, saved in one transaction.`,
+        confirmLabel: 'Save changes',
+        danger: true,
+        onConfirm: () => void go()
+      })
+      return
+    }
+    await go()
   },
 
   async refreshTxnState(connectionId) {
@@ -932,6 +1113,35 @@ useEditorStore.subscribe((state) => {
 })
 
 // -- helpers --------------------------------------------------------------
+
+/** merge a successful save into the tab: drop deleted rows, turn new rows
+ *  into the rows the server stored, clear everything pending */
+function applySaved(t: EditorTab, changes: RowChanges, res: SaveEditsResult): EditorTab {
+  const page = t.result?.page
+  if (!t.result || !page) return { ...t, ...NO_PENDING }
+  const deleted = new Set(changes.deletes.map((d) => d.rowKey))
+  // cursor rows are numbered by position, so a later "load more" would reuse
+  // max+1: saved rows take ids from a range no cursor reaches
+  const added = res.insertedRows.map((ir) => ({ ...ir.row, __rowId: ++savedRowCounter }))
+  const rows = [...page.rows.filter((r) => !deleted.has(r.__rowId)), ...added]
+  const delta = res.inserted - res.deleted
+  const adjust = (n: number | undefined): number | undefined =>
+    n === undefined ? undefined : Math.max(0, n + delta)
+  return {
+    ...t,
+    ...NO_PENDING,
+    result: {
+      ...t.result,
+      totalRows: adjust(t.result.totalRows),
+      page: {
+        ...page,
+        rows,
+        fetched: Math.max(0, page.fetched + delta),
+        totalRows: adjust(page.totalRows)
+      }
+    }
+  }
+}
 
 async function fetchPlan(
   connectionId: string,
@@ -1006,7 +1216,7 @@ async function runStatements(
 
   // caller-chosen session key so a hung FIRST page is cancellable
   const runningKey = crypto.randomUUID()
-  update({ running: true, runningKey, error: null, pending: [], plan: null })
+  update({ running: true, runningKey, error: null, ...NO_PENDING, plan: null })
 
   try {
     const req = {
@@ -1039,7 +1249,7 @@ async function runStatements(
       pageNumber: 1,
       hasMore: result.page?.hasMore ?? false,
       error: null,
-      pending: []
+      ...NO_PENDING
     })
   } catch (err) {
     update({

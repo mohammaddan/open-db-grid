@@ -339,6 +339,13 @@ export async function columnsForTable(
   table: string,
   _withPk = true
 ): Promise<TableColumnMeta[]> {
+  // attidentity arrived in PostgreSQL 10, attgenerated in 12
+  const versionRes = await q.query<{ v: number }>(
+    `SELECT current_setting('server_version_num')::int AS v`
+  )
+  const version = Number(versionRes.rows[0]?.v ?? 0)
+  const identityExpr = version >= 100000 ? 'a.attidentity::text' : `''::text`
+  const generatedExpr = version >= 120000 ? `a.attgenerated <> ''` : 'false'
   const r = await q.query<{
     name: string
     dataType: string
@@ -347,6 +354,8 @@ export async function columnsForTable(
     defaultValue: string | null
     comment: string | null
     isPk: boolean
+    identity: string
+    generated: boolean
   }>(
     `SELECT a.attname AS name,
             format_type(a.atttypid, a.atttypmod) AS "dataType",
@@ -354,6 +363,8 @@ export async function columnsForTable(
             a.attnum AS position,
             pg_get_expr(d.adbin, d.adrelid) AS "defaultValue",
             col_description(a.attrelid, a.attnum) AS comment,
+            ${identityExpr} AS identity,
+            ${generatedExpr} AS generated,
             EXISTS (
               SELECT 1 FROM pg_constraint pc
                WHERE pc.conrelid = c.oid AND pc.contype = 'p' AND a.attnum = ANY (pc.conkey)
@@ -375,7 +386,9 @@ export async function columnsForTable(
     isPk: row.isPk,
     position: row.position,
     defaultValue: row.defaultValue,
-    comment: row.comment
+    comment: row.comment,
+    identity: row.identity ?? '',
+    generated: Boolean(row.generated)
   }))
 }
 

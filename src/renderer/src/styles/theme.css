@@ -4489,3 +4489,30 @@ input[type="checkbox"]:checked::after {
   flex: none;
   color: var(--accent);
 }
+
+/* Grid row insert / delete */
+.cell-default {
+  color: var(--fg-dim);
+  font-style: italic;
+  font-size: 11px;
+  letter-spacing: 0.04em;
+}
+.rdg .row-new > .rdg-cell {
+  background: var(--success-bg);
+}
+.rdg .row-new > .rdg-cell:first-child {
+  box-shadow: inset 3px 0 0 var(--success);
+}
+.rdg .row-deleted > .rdg-cell {
+  background: var(--danger-bg);
+  color: var(--fg-dim);
+  text-decoration: line-through;
+  text-decoration-color: var(--danger);
+}
+.rdg .row-deleted > .rdg-cell:first-child {
+  box-shadow: inset 3px 0 0 var(--danger);
+  text-decoration: none;
+}
+.rdg .row-save-error > .rdg-cell {
+  box-shadow: inset 0 1px 0 var(--danger), inset 0 -1px 0 var(--danger);
+}

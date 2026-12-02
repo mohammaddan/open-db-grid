@@ -8,7 +8,7 @@ import type {
   ExplorerChildrenRequest,
   BrowseTarget,
   SafeEditPlan,
-  PendingEdit,
+  RowChanges,
   SaveEditsResult,
   TableStructureInfo,
   TableSearchResult
@@ -42,7 +42,7 @@ export type {
   ExplorerChildrenRequest,
   BrowseTarget,
   SafeEditPlan,
-  PendingEdit,
+  RowChanges,
   SaveEditsResult,
   TableStructureInfo,
   TableSearchResult,
@@ -86,7 +86,7 @@ export interface RendererApi {
     saveEdits: (
       connectionId: string,
       plan: SafeEditPlan,
-      edits: PendingEdit[]
+      changes: RowChanges
     ) => Promise<SaveEditsResult>
   }
   explorer: {

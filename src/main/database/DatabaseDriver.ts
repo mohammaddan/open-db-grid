@@ -24,7 +24,7 @@ import type {
   ExplorerNode,
   ExploreSource,
   SafeEditPlan,
-  PendingEdit,
+  RowChanges,
   SaveEditsResult,
   TableColumnMeta,
   TableStructureInfo,
@@ -73,7 +73,7 @@ export interface DriverSession {
   exportResult(req: ExportRequest): Promise<ExportResult>
 
   /** Persists pending result-grid edits as parameterized UPDATEs. */
-  saveEdits(plan: SafeEditPlan, edits: PendingEdit[]): Promise<SaveEditsResult>
+  saveEdits(plan: SafeEditPlan, changes: RowChanges): Promise<SaveEditsResult>
 
   // metadata (lazy-loaded and cached inside the driver)
   explore(source: ExploreSource, forceRefresh?: boolean): Promise<ExplorerNode[]>

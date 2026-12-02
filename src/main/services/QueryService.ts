@@ -12,7 +12,7 @@ import type {
   ExportResult,
   QueryErrorInfo
 } from '@shared/models/result'
-import type { SafeEditPlan, PendingEdit, SaveEditsResult } from '@shared/models/explorer'
+import type { SafeEditPlan, RowChanges, SaveEditsResult } from '@shared/models/explorer'
 import { splitSqlStatements } from '@shared/sql/splitter'
 import { classifyStatement } from '@shared/sql/classifier'
 import { isReadOnlyBlocked } from '@shared/sql/classifier'
@@ -146,10 +146,10 @@ export class QueryService {
   async saveEdits(
     connectionId: string,
     plan: SafeEditPlan,
-    edits: PendingEdit[]
+    changes: RowChanges
   ): Promise<SaveEditsResult> {
     const s = await this.connections.ensureSession(connectionId)
-    return s.saveEdits(plan, edits)
+    return s.saveEdits(plan, changes)
   }
 
   private async record(
