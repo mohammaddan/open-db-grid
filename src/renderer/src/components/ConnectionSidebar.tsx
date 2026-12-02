@@ -129,6 +129,7 @@ export function ConnectionSidebar(): JSX.Element {
   const connections = useConnectionsStore((s) => s.connections)
   const groups = useConnectionsStore((s) => s.groups)
   const openInfo = useConnectionsStore((s) => s.openInfo)
+  const connecting = useConnectionsStore((s) => s.connecting)
   const selectedId = useConnectionsStore((s) => s.selectedId)
   const expandedGroups = useConnectionsStore((s) => s.expandedGroups)
   const store = useConnectionsStore.getState()
@@ -303,6 +304,7 @@ export function ConnectionSidebar(): JSX.Element {
       connection={conn}
       depth={depth}
       connected={isOpen(conn.id)}
+      connecting={Boolean(connecting[conn.id])}
       selected={selectedId === conn.id}
       color={colorOf(conn.color)}
       onSelect={() => {

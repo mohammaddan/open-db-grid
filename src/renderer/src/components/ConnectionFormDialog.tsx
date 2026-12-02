@@ -3,6 +3,7 @@
 // beyond the form lifecycle.
 
 import { useEffect, useMemo, useState } from 'react'
+import { Loader2 } from 'lucide-react'
 import type {
   DbConnection,
   SslMode,
@@ -304,11 +305,13 @@ export function ConnectionFormDialog(): JSX.Element | null {
 
         <div className="modal-actions">
           <button className="btn" disabled={testing} onClick={() => void runTest()}>
+            {testing && <Loader2 size={12} className="spin" />}
             {testing ? 'Testing…' : 'Test Connection'}
           </button>
           <span className="spacer" />
           <button className="btn" onClick={closeDialog}>Cancel</button>
           <button className="btn primary" disabled={saving || !form.database.trim()} onClick={() => void save()}>
+            {saving && <Loader2 size={12} className="spin" />}
             {saving ? 'Saving…' : 'Save'}
           </button>
         </div>

@@ -31,6 +31,10 @@ export interface EditorTab {
   running: boolean
   /** session key for the in-flight execution attempt (used by cancelRun) */
   runningKey?: string
+  /** pending edits are being written to the database */
+  saving?: boolean
+  /** an export of this result is being written */
+  exporting?: ExportFormat
   result: ExecuteResult | null
   error: QueryErrorInfo | null
   plan: SafeEditPlan | null
@@ -717,6 +721,9 @@ async cancelRun(tabId) {
     const name = (conn?.name ?? 'export').replace(/\s+/g, '_') + '-' + Date.now() + '.' + format
     const filePath = await window.api.dialog.chooseExportFile(name)
     if (!filePath) return
+    const setExporting = (exporting: ExportFormat | undefined): void =>
+      set((s) => ({ tabs: s.tabs.map((t) => (t.id === tabId ? { ...t, exporting } : t)) }))
+    setExporting(format)
     try {
       const res = await window.api.query.exportResult({
         connectionId: tab.connectionId,
@@ -730,6 +737,8 @@ async cancelRun(tabId) {
       )
     } catch (err) {
       useUiStore.getState().pushToast('error', extractApiError(err).message)
+    } finally {
+      setExporting(undefined)
     }
   },
 async run(tabId, mode) {
@@ -900,6 +909,10 @@ applyEdit(tabId, rowKey, column, oldValue, newValue, pkValues) {
       )
       return
     }
+    if (tab.saving) return
+    const setSaving = (saving: boolean): void =>
+      set((s) => ({ tabs: s.tabs.map((t) => (t.id === tabId ? { ...t, saving } : t)) }))
+    setSaving(true)
     try {
       const res = await window.api.query.saveEdits(tab.connectionId, tab.plan, tab.pending)
       set((s) => ({
@@ -915,6 +928,8 @@ applyEdit(tabId, rowKey, column, oldValue, newValue, pkValues) {
       }
     } catch (err) {
       useUiStore.getState().pushToast('error', extractApiError(err).message)
+    } finally {
+      setSaving(false)
     }
   },
 

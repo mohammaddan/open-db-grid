@@ -1,11 +1,12 @@
 import { useDraggable, useDroppable } from '@dnd-kit/core'
-import { Pencil, Server, ShieldCheck } from 'lucide-react'
+import { Loader2, Pencil, Server, ShieldCheck } from 'lucide-react'
 import type { DbConnection, ConnectionColor } from '@shared/models/connection'
 
 interface Props {
   connection: DbConnection
   depth: number
   connected: boolean
+  connecting?: boolean
   selected: boolean
   color: ConnectionColor
   onSelect: () => void
@@ -19,6 +20,7 @@ export function ConnectionRow({
   connection,
   depth,
   connected,
+  connecting,
   selected,
   color,
   onSelect,
@@ -69,7 +71,11 @@ export function ConnectionRow({
       <span className="label">{connection.name}</span>
       {connection.production && <span className="tag prod">prod</span>}
       {connection.accessMode === 'read-only' && <span className="readonly-badge">read only</span>}
-      {connected && <span className="badge">●</span>}
+      {connecting ? (
+        <Loader2 size={11} className="spin conn-connecting" aria-label="Connecting" />
+      ) : (
+        connected && <span className="badge">●</span>
+      )}
       <button
         className="row-edit"
         title="Edit connection"

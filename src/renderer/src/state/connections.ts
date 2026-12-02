@@ -15,6 +15,8 @@ interface ConnectionsState {
   connections: DbConnection[]
   groups: ConnectionGroup[]
   openInfo: Record<string, OpenConnectionInfo>
+  /** connections with a connect() in flight */
+  connecting: Record<string, boolean>
   selectedId: string | null
   filter: string
   expandedGroups: Set<string>
@@ -47,6 +49,7 @@ export const useConnectionsStore = create<ConnectionsState>((set, get) => ({
   connections: [],
   groups: [],
   openInfo: {},
+  connecting: {},
   selectedId: null,
   filter: '',
   expandedGroups: new Set<string>(),
@@ -130,6 +133,14 @@ export const useConnectionsStore = create<ConnectionsState>((set, get) => ({
   },
 
   async connect(id) {
+    const setConnecting = (on: boolean): void =>
+      set((s) => {
+        const connecting = { ...s.connecting }
+        if (on) connecting[id] = true
+        else delete connecting[id]
+        return { connecting }
+      })
+    setConnecting(true)
     try {
       const info = await window.api.connections.connect(id)
       set((s) => ({
@@ -140,6 +151,8 @@ export const useConnectionsStore = create<ConnectionsState>((set, get) => ({
     } catch (err) {
       useUiStore.getState().pushToast('error', extractApiError(err).message)
       return false
+    } finally {
+      setConnecting(false)
     }
   },
 

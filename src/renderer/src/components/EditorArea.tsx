@@ -4,7 +4,7 @@
 // new tab shortcut (+), and a quick tab switcher dropdown.
 
 import { useRef, useEffect, useState, useMemo } from 'react'
-import { X, Circle, ChevronLeft, ChevronRight, Plus, ChevronDown, ListFilter, WrapText, Table, Layers, SquareTerminal } from 'lucide-react'
+import { X, Circle, ChevronLeft, ChevronRight, Plus, ChevronDown, ListFilter, WrapText, Table, Layers, SquareTerminal, Loader2 } from 'lucide-react'
 import { Panel, PanelGroup, PanelResizeHandle } from 'react-resizable-panels'
 import { useEditorStore, tabInScope, type EditorTab } from '@renderer/state/editor'
 import { useConnectionsStore } from '@renderer/state/connections'
@@ -334,7 +334,7 @@ function TabChip(props: {
       {color && <span className="dot" style={{ background: color.value }} />}
       <span className="tab-title">{tab.title}</span>
       {(tab.dirty || tab.pending.length > 0) && <Circle size={7} className="dirty-dot" fill="currentColor" />}
-      {tab.running && <span className="tab-running">…</span>}
+      {tab.running && <Loader2 size={11} className="spin tab-running" aria-label="Running" />}
       {open?.readOnly && <span className="ro-mini">RO</span>}
       <button
         className="tab-close close"

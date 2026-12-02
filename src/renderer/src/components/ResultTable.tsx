@@ -44,6 +44,7 @@ import {
   formatCell
 } from './CellEditor'
 import { useSettingsStore } from '@renderer/state/settings'
+import { LoadingOverlay } from './LoadingOverlay'
 
 interface Props {
   tab: EditorTab
@@ -81,6 +82,7 @@ export function ResultTable(props: Props): JSX.Element {
   const [jumpInput, setJumpInput] = useState('')
 
   const goToPage = useEditorStore((s) => s.goToPage)
+  const cancelRun = useEditorStore((s) => s.cancelRun)
   const changePageSize = useEditorStore((s) => s.changePageSize)
 
   const page = tab.result?.page ?? null
@@ -414,10 +416,18 @@ export function ResultTable(props: Props): JSX.Element {
   return (
     <div className="result-pane">
       <div className="result-toolbar">
-        <span className={'result-status ' + (tab.error ? 'error' : 'ok')}>
-          {tab.error ? 'Error' : 'Completed'}
+        <span className={'result-status ' + (tab.running ? 'running' : tab.error ? 'error' : 'ok')}>
+          {tab.running ? (
+            <>
+              <Loader2 size={10} className="spin" /> Running
+            </>
+          ) : tab.error ? (
+            'Error'
+          ) : (
+            'Completed'
+          )}
         </span>
-        <span className="result-meta">{kindLabel}</span>
+        {!tab.running && <span className="result-meta">{kindLabel}</span>}
 
         {tab.hasMore && (
           <button
@@ -475,72 +485,85 @@ export function ResultTable(props: Props): JSX.Element {
         <button
           className="btn"
           onClick={() => props.onExport('csv')}
-          disabled={!tab.result?.sessionId}
+          disabled={!tab.result?.sessionId || Boolean(tab.exporting)}
           title="Export CSV"
         >
-          <Download size={12} /> CSV
+          {tab.exporting === 'csv' ? <Loader2 size={12} className="spin" /> : <Download size={12} />} CSV
         </button>
         <button
           className="btn"
           onClick={() => props.onExport('json')}
-          disabled={!tab.result?.sessionId}
+          disabled={!tab.result?.sessionId || Boolean(tab.exporting)}
           title="Export JSON"
         >
-          <Download size={12} /> JSON
+          {tab.exporting === 'json' ? <Loader2 size={12} className="spin" /> : <Download size={12} />} JSON
         </button>
         <button
           className="btn"
           onClick={() => props.onExport('tsv')}
-          disabled={!tab.result?.sessionId}
+          disabled={!tab.result?.sessionId || Boolean(tab.exporting)}
           title="Export TSV"
         >
-          <Download size={12} /> TSV
+          {tab.exporting === 'tsv' ? <Loader2 size={12} className="spin" /> : <Download size={12} />} TSV
         </button>
       </div>
 
       {tab.error && <div className="result-error">{tab.error.message}</div>}
 
-      {page ? (
-        <DataGrid
-          className="result-grid rdg"
-          columns={columns}
-          rows={displayRows}
-          rowKeyGetter={(r) => r.__rowId}
-          selectedRows={selectedRows}
-          onSelectedRowsChange={(rows: ReadonlySet<number>) => setSelectedRows(rows)}
-          sortColumns={sortColumns}
-          onSortColumnsChange={setSortColumns}
-          onColumnResize={(c, w) => setWidths((prev) => ({ ...prev, [c.key]: w }))}
-          onColumnsReorder={(source, target) =>
-            setOrder((prev) => {
-              const cur = prev ?? orderedColumns
-              const from = cur.indexOf(source)
-              const to = cur.indexOf(target)
-              if (from < 0 || to < 0) return prev
-              const next = [...cur]
-              next.splice(to, 0, next.splice(from, 1)[0])
-              return next
-            })
-          }
-          onCellClick={(args: CellMouseArgs<ResultRow>) => {
-            if (args.row && args.column) setLastCell({ row: args.row, key: args.column.key })
-          }}
-          onCellKeyDown={(args, event) => {
-            if ((event.ctrlKey || event.metaKey) && event.key.toLowerCase() === 'c') {
-              const { row, column } = args
-              if (!row || !column) return
-              setLastCell({ row, key: column.key })
-              copyText(formatCell(row[column.key]))
+      <div className="result-body">
+        {page ? (
+          <DataGrid
+            className="result-grid rdg"
+            columns={columns}
+            rows={displayRows}
+            rowKeyGetter={(r) => r.__rowId}
+            selectedRows={selectedRows}
+            onSelectedRowsChange={(rows: ReadonlySet<number>) => setSelectedRows(rows)}
+            sortColumns={sortColumns}
+            onSortColumnsChange={setSortColumns}
+            onColumnResize={(c, w) => setWidths((prev) => ({ ...prev, [c.key]: w }))}
+            onColumnsReorder={(source, target) =>
+              setOrder((prev) => {
+                const cur = prev ?? orderedColumns
+                const from = cur.indexOf(source)
+                const to = cur.indexOf(target)
+                if (from < 0 || to < 0) return prev
+                const next = [...cur]
+                next.splice(to, 0, next.splice(from, 1)[0])
+                return next
+              })
             }
-          }}
-          defaultColumnOptions={{ resizable: true }}
-          rowHeight={27}
-          headerRowHeight={30}
-          enableVirtualization
-        />
-      ) : (
-        <div className="result-empty">No results — run a query to display rows here.</div>
-      )}
+            onCellClick={(args: CellMouseArgs<ResultRow>) => {
+              if (args.row && args.column) setLastCell({ row: args.row, key: args.column.key })
+            }}
+            onCellKeyDown={(args, event) => {
+              if ((event.ctrlKey || event.metaKey) && event.key.toLowerCase() === 'c') {
+                const { row, column } = args
+                if (!row || !column) return
+                setLastCell({ row, key: column.key })
+                copyText(formatCell(row[column.key]))
+              }
+            }}
+            defaultColumnOptions={{ resizable: true }}
+            rowHeight={27}
+            headerRowHeight={30}
+            enableVirtualization
+          />
+        ) : (
+          <div className="result-empty">
+            {tab.running ? '' : 'No results — run a query to display rows here.'}
+          </div>
+        )}
+
+        {tab.running && (
+          <LoadingOverlay
+            // remount per attempt so the elapsed timer restarts
+            key={tab.runningKey ?? 'load'}
+            label={tab.runningKey ? 'Running query…' : page ? 'Loading page…' : 'Loading rows…'}
+            onCancel={tab.runningKey ? () => void cancelRun(tab.id) : undefined}
+          />
+        )}
+      </div>
 
       {/* Modern Obsidian Cyber Pagination Dock */}
       {page && (
@@ -704,11 +727,25 @@ export function ResultTable(props: Props): JSX.Element {
           <button
             className="btn primary cyber-btn"
             onClick={props.onSaveEdits}
+            disabled={tab.saving}
             title="Apply pending changes (parameterized UPDATE)"
           >
-            <Check size={13} /> Save Changes
+            {tab.saving ? (
+              <>
+                <Loader2 size={13} className="spin" /> Saving…
+              </>
+            ) : (
+              <>
+                <Check size={13} /> Save Changes
+              </>
+            )}
           </button>
-          <button className="btn" onClick={props.onDiscardEdits} title="Discard all pending changes">
+          <button
+            className="btn"
+            onClick={props.onDiscardEdits}
+            disabled={tab.saving}
+            title="Discard all pending changes"
+          >
             <X size={13} /> Discard
           </button>
           <div className="spacer" />
