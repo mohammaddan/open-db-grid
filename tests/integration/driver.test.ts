@@ -155,6 +155,30 @@ describe.skipIf(!hasPg)('Query execution + cursor paging', () => {
     expect(del.rowsAffected).toBe(1)
   })
 
+  it('runs BEGIN … ROLLBACK typed in the editor on one transaction', async () => {
+    const count = async (): Promise<number> => {
+      const r = await session.execute("select count(*)::int as n from order_items where amount = 7.77")
+      return Number(r.page?.rows[0]?.n)
+    }
+    const before = await count()
+    const begin = await session.execute('BEGIN')
+    expect(begin.message).toBe('BEGIN complete')
+    expect((await session.txnStatus()).state).toBe('open')
+
+    await session.execute(
+      'with u as (select 1 as id) insert into order_items (user_id, amount) select id, 7.77 from u'
+    )
+    expect(await count()).toBe(before + 1) // visible inside the transaction
+
+    const rb = await session.execute('ROLLBACK;')
+    expect(rb.message).toBe('ROLLBACK complete')
+    expect((await session.txnStatus()).state).toBe('none')
+    expect(await count()).toBe(before) // nothing was autocommitted
+
+    const stray = await session.execute('COMMIT')
+    expect(stray.message).toMatch(/no transaction in progress/)
+  })
+
   it('reports structured errors: SQLSTATE and position', async () => {
     await expect(
       session.execute('select nonexistent_col from users limit 1')

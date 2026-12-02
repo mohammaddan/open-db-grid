@@ -385,3 +385,22 @@ export function isReadOnlyBlocked(sql: string): { blocked: boolean; reason?: str
   }
   return { blocked: false }
 }
+export type TransactionControl = 'begin' | 'commit' | 'rollback'
+
+/**
+ * Detects statements that open or end a transaction block (BEGIN, START
+ * TRANSACTION, COMMIT, END, ROLLBACK, ABORT). These must run on the session's
+ * transaction client — on a pooled client they would leave the transaction
+ * open on a released connection while later statements autocommit elsewhere.
+ * Savepoint rollbacks, two-phase PREPARED commands and AND CHAIN return null
+ * and run like ordinary statements.
+ */
+export function transactionControl(sql: string): TransactionControl | null {
+  const s = sql.trim().replace(/;+\s*$/, '')
+  if (/\bAND\s+CHAIN\s*$/i.test(s)) return null
+  if (/^(BEGIN|START\s+TRANSACTION)\b/i.test(s)) return 'begin'
+  if (/^(COMMIT|ROLLBACK)\s+PREPARED\b/i.test(s)) return null
+  if (/^(COMMIT|END)\b/i.test(s)) return 'commit'
+  if (/^(ROLLBACK|ABORT)\b/i.test(s)) return /\bTO\b/i.test(s) ? null : 'rollback'
+  return null
+}

@@ -850,6 +850,9 @@ async run(tabId, mode) {
           t.id === tabId ? { ...t, running: false, runningKey: undefined, error: info } : t
         )
       }))
+    } finally {
+      // BEGIN/COMMIT/ROLLBACK in the editor change the transaction badge
+      void get().refreshTxnState(tab.connectionId)
     }
   },
 applyEdit(tabId, rowKey, column, oldValue, newValue, pkValues) {

@@ -51,6 +51,9 @@ export class QueryService {
       return { kind: 'UTILITY', sql: req.sql, durationMs: 0, message: 'Nothing to execute.' }
     }
     let lastResult: ExecuteResult | undefined
+    // the grid shows the last statement that returned rows — a trailing
+    // ROLLBACK/COMMIT shouldn't hide the SELECT before it
+    let lastRows: ExecuteResult | undefined
     const startedAt = Date.now()
     for (const stmt of statements) {
       const classified = classifyStatement(stmt.text)
@@ -69,6 +72,7 @@ export class QueryService {
           res.sessionId = undefined
         }
         lastResult = res
+        if (res.page) lastRows = res
         await this.record(req.connectionId, stmt.text, res, undefined)
       } catch (err) {
         const info = toQueryErrorInfo(err)
@@ -80,7 +84,7 @@ export class QueryService {
       }
     }
     return {
-      ...(lastResult ?? { kind: 'UTILITY' as const, sql: req.sql, durationMs: 0 }),
+      ...(lastRows ?? lastResult ?? { kind: 'UTILITY' as const, sql: req.sql, durationMs: 0 }),
       sql: req.sql,
       durationMs: Date.now() - startedAt
     }

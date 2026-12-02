@@ -46,7 +46,8 @@ import type {
 import type { TransactionStatus } from '@shared/models/transactions'
 import { DatabaseError, toQueryErrorInfo } from './errors'
 import { createSshTunnel } from './ssh'
-import { classifyStatement } from '@shared/sql/classifier'
+import { classifyStatement, transactionControl } from '@shared/sql/classifier'
+import type { TransactionControl } from '@shared/sql/classifier'
 import { planSafeEdit, buildParameterizedUpdate } from '@shared/sql/editplanner'
 import {
   explorePostgres,
@@ -165,6 +166,12 @@ export class PostgresDriverSession implements DriverSession {
   async execute(sql: string, opts?: { pageSize?: number; sessionKey?: string }): Promise<ExecuteResult> {
     const pageSize = Math.min(opts?.pageSize ?? DEFAULT_PAGE_SIZE, MAX_PAGE_SIZE)
     const startedAt = Date.now()
+
+    // BEGIN/COMMIT/ROLLBACK typed in the editor drive the session's
+    // transaction client, so the statements between them share one connection.
+    const txn = transactionControl(sql)
+    if (txn) return this.runTransactionControl(txn, sql, startedAt)
+
     const classified = classifyStatement(sql)
 
     if (this.readOnly && classified.isModifying) {
@@ -191,6 +198,32 @@ export class PostgresDriverSession implements DriverSession {
     }
 
     return this.runInline(sql, classified.kind, startedAt, opts?.sessionKey)
+  }
+
+  private async runTransactionControl(
+    op: TransactionControl,
+    sql: string,
+    startedAt: number
+  ): Promise<ExecuteResult> {
+    const kind = op === 'begin' ? 'BEGIN' : op === 'commit' ? 'COMMIT' : 'ROLLBACK'
+    const done = (message: string): ExecuteResult => ({
+      kind: 'UTILITY',
+      sql,
+      durationMs: Date.now() - startedAt,
+      message
+    })
+    // mirror PostgreSQL: redundant BEGIN / stray COMMIT only warn
+    if (op === 'begin' && this.txnClient) {
+      return done('WARNING: there is already a transaction in progress')
+    }
+    if (op !== 'begin' && !this.txnClient) {
+      return done('WARNING: there is no transaction in progress')
+    }
+    let command: string | undefined
+    if (op === 'begin') await this.begin(sql)
+    else command = await this.endTxn(sql)
+    // COMMIT of a failed transaction reports ROLLBACK, like psql does
+    return done(`${command ?? kind} complete`)
   }
 
   private async runInline(
@@ -574,13 +607,14 @@ export class PostgresDriverSession implements DriverSession {
     }
   }
 
-  async begin(): Promise<void> {
+  /** `sql` lets an editor BEGIN keep its options (e.g. ISOLATION LEVEL). */
+  async begin(sql = 'BEGIN'): Promise<void> {
     if (this.txnClient) throw new DatabaseError({ message: 'A transaction is already open.' })
     const client = await this.pool.connect()
     try {
       // Read-only connections get an explicitly read-only transaction: useful
       // for stable-snapshot reads; the engine still rejects every write.
-      await client.query(this.readOnly ? 'BEGIN READ ONLY' : 'BEGIN')
+      await client.query(this.readOnly ? 'BEGIN READ ONLY' : sql)
       this.txnClient = client
       this.txnStartedAt = Date.now()
     } catch (err) {
@@ -598,29 +632,24 @@ export class PostgresDriverSession implements DriverSession {
   }
 
   async commit(): Promise<void> {
-    if (!this.txnClient) throw new DatabaseError({ message: 'No transaction is open.' })
-    const client = this.txnClient
-    this.txnClient = null
-    this.txnStartedAt = null
-    await this.closeTxnBoundCursors()
-    try {
-      await client.query('COMMIT')
-      client.release()
-    } catch (err) {
-      client.release()
-      throw toQueryErrorInfo(err)
-    }
+    await this.endTxn('COMMIT')
   }
 
   async rollback(): Promise<void> {
+    await this.endTxn('ROLLBACK')
+  }
+
+  /** Ends the user transaction with `sql`; returns the server's command tag. */
+  private async endTxn(sql: string): Promise<string | undefined> {
     if (!this.txnClient) throw new DatabaseError({ message: 'No transaction is open.' })
     const client = this.txnClient
     this.txnClient = null
     this.txnStartedAt = null
     await this.closeTxnBoundCursors()
     try {
-      await client.query('ROLLBACK')
+      const res = await client.query(sql)
       client.release()
+      return res.command || undefined
     } catch (err) {
       client.release()
       throw toQueryErrorInfo(err)

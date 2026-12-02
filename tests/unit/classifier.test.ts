@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { classifyStatement, isReadOnlyBlocked } from '@shared/sql/classifier'
+import { classifyStatement, isReadOnlyBlocked, transactionControl } from '@shared/sql/classifier'
 
 describe('classifyStatement', () => {
   it('classifies plain SELECT', () => {
@@ -117,5 +117,27 @@ describe('isReadOnlyBlocked (UX aid only)', () => {
     // The engine-level default_transaction_read_only is the real guarantee.
     expect(isReadOnlyBlocked('vacuum full').blocked).toBe(true) // known modifying
     expect(isReadOnlyBlocked('some future keyword').blocked).toBe(false)
+  })
+})
+
+describe('transactionControl', () => {
+  it('detects statements that open or end a transaction block', () => {
+    expect(transactionControl('BEGIN')).toBe('begin')
+    expect(transactionControl('begin isolation level serializable;')).toBe('begin')
+    expect(transactionControl('START TRANSACTION READ ONLY')).toBe('begin')
+    expect(transactionControl('COMMIT')).toBe('commit')
+    expect(transactionControl('end work')).toBe('commit')
+    expect(transactionControl('ROLLBACK')).toBe('rollback')
+    expect(transactionControl('abort')).toBe('rollback')
+  })
+
+  it('leaves savepoints, two-phase and chained commands alone', () => {
+    expect(transactionControl('ROLLBACK TO SAVEPOINT a')).toBeNull()
+    expect(transactionControl('rollback work to a')).toBeNull()
+    expect(transactionControl("COMMIT PREPARED 'x'")).toBeNull()
+    expect(transactionControl('COMMIT AND CHAIN')).toBeNull()
+    expect(transactionControl('SAVEPOINT a')).toBeNull()
+    expect(transactionControl('select 1')).toBeNull()
+    expect(transactionControl("do $$ begin perform 1; end $$")).toBeNull()
   })
 })
