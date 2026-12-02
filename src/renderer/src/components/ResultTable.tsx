@@ -7,6 +7,7 @@ import { useEffect, useMemo, useRef, useState } from 'react'
 import {
   DataGrid,
   SelectColumn,
+  SELECT_COLUMN_KEY,
   type Column,
   type SortColumn,
   type RenderEditCellProps,
@@ -45,12 +46,12 @@ import {
   TextEditor,
   NumericEditor,
   BooleanEditor,
-  JsonEditor,
   ValueViewerModal,
   isJsonType,
   isBooleanType,
   isNumericType,
-  formatCell
+  formatCell,
+  needsValueModal
 } from './CellEditor'
 import { useSettingsStore } from '@renderer/state/settings'
 import { LoadingOverlay } from './LoadingOverlay'
@@ -72,8 +73,12 @@ interface Props {
 }
 
 interface ValueViewer {
+  rowKey: number
+  column: string
   value: unknown
   dataType: string
+  jsonColumn: boolean
+  editable: boolean
 }
 
 export function ResultTable(props: Props): JSX.Element {
@@ -417,11 +422,47 @@ export function ResultTable(props: Props): JSX.Element {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [orderedColumns, resultColumns, widths, pendingCells, canChange, deletedKeys, tab.plan, fkByColumn])
 
+  /** same rule as the column's `editable`, for one cell */
+  function cellEditable(row: ResultRow, key: string): boolean {
+    const planCol = tab.plan?.columns.find((c) => c.key === key)
+    if (!canChange || !planCol) return false
+    if (row.__rowId < 0) return planCol.insertable === true
+    return planCol.editable && !deletedKeys.has(row.__rowId)
+  }
+
+  /** readable type for the value modal: the table's column type when known */
+  function typeLabel(key: string): string {
+    const planCol = tab.plan?.columns.find((c) => c.key === key)
+    if (planCol?.fromTable && planCol.dataType) return planCol.dataType
+    const raw = resultColumns.find((c) => c.name === key)?.dataType ?? ''
+    return raw.startsWith('oid:') ? '' : raw
+  }
+
+  function isJsonColumn(key: string): boolean {
+    const qc = resultColumns.find((c) => c.name === key)
+    return isJsonType(qc?.dataType ?? '', qc?.typeOid)
+  }
+
   function openViewer(rowKey: number, columnKey: string): void {
-    const row = (page?.rows ?? []).find((r) => r.__rowId === rowKey)
+    // displayed rows: includes pending edits and new rows
+    const row = displayRows.find((r) => r.__rowId === rowKey)
     if (!row) return
-    const qc = resultColumns.find((c) => c.name === columnKey)
-    setViewer({ value: row[columnKey], dataType: qc?.dataType ?? '' })
+    setViewer({
+      rowKey,
+      column: columnKey,
+      value: row[columnKey],
+      dataType: typeLabel(columnKey),
+      jsonColumn: isJsonColumn(columnKey),
+      editable: cellEditable(row, columnKey)
+    })
+  }
+
+  /** record a new value for one cell in the pending-changes model */
+  function applyCellValue(row: ResultRow, key: string, newValue: unknown): void {
+    const oldValue = row[key]
+    if (newValue === oldValue) return
+    const pkValues = (tab.plan?.pkColumns ?? []).map((pk) => ({ column: pk, value: row[pk] }))
+    props.onApplyEdit(row.__rowId, key, oldValue, newValue, pkValues)
   }
 
   /** Editors report through onRowChange — we redirect that into the pending model. */
@@ -435,15 +476,7 @@ export function ResultTable(props: Props): JSX.Element {
     const shared: RenderEditCellProps<ResultRow> = {
       ...p,
       onRowChange: (row: ResultRow, commitChanges?: boolean) => {
-        const oldValue = p.row[key]
-        const newValue = row[key]
-        if (newValue !== oldValue) {
-          const pkValues = (tab.plan?.pkColumns ?? []).map((pk) => ({
-            column: pk,
-            value: p.row[pk]
-          }))
-          props.onApplyEdit(p.row.__rowId, key, oldValue, newValue, pkValues)
-        }
+        applyCellValue(p.row, key, row[key])
         // the grid only closes the editor itself through onRowsChange, which
         // this pending-changes model doesn't use: close it on every commit
         // refocus the cell only when the commit came from inside the grid
@@ -454,7 +487,25 @@ export function ResultTable(props: Props): JSX.Element {
       }
     }
     if (isBool) return <BooleanEditor {...shared} />
-    if (isJson) return <JsonEditor {...shared} />
+    // JSON and long / multi-line text are edited in the value modal; the
+    // cell keeps showing its current value underneath
+    if (needsValueModal(p.row[key], isJson)) {
+      return (
+        <>
+          <span className="cell-editing-preview">{formatCell(p.row[key])}</span>
+          <ValueViewerModal
+            value={p.row[key]}
+            dataType={typeLabel(key)}
+            jsonColumn={isJson}
+            onSave={(v) => {
+              applyCellValue(p.row, key, v)
+              p.onClose(false, true)
+            }}
+            onClose={() => p.onClose(false, true)}
+          />
+        </>
+      )
+    }
     if (isNum) return <NumericEditor {...shared} />
     return <TextEditor {...shared} />
   }
@@ -678,6 +729,13 @@ export function ResultTable(props: Props): JSX.Element {
               if (args.row && args.column) setLastCell({ row: args.row, key: args.column.key })
             }}
             onCellKeyDown={(args, event) => {
+              if (args.mode === 'ACTIVE' && event.shiftKey && event.key === 'Enter' && args.row && args.column) {
+                if (args.column.key !== SELECT_COLUMN_KEY) {
+                  event.preventGridDefault()
+                  openViewer(args.row.__rowId, args.column.key)
+                  return
+                }
+              }
               if (args.mode === 'ACTIVE' && !event.ctrlKey && !event.metaKey && !event.altKey) {
                 if (event.key === 'Insert' && canInsert) {
                   event.preventGridDefault()
@@ -921,6 +979,16 @@ export function ResultTable(props: Props): JSX.Element {
         <ValueViewerModal
           value={viewer.value}
           dataType={viewer.dataType}
+          jsonColumn={viewer.jsonColumn}
+          onSave={
+            viewer.editable
+              ? (v) => {
+                  const row = displayRows.find((r) => r.__rowId === viewer.rowKey)
+                  if (row) applyCellValue(row, viewer.column, v)
+                  setViewer(null)
+                }
+              : undefined
+          }
           onClose={() => setViewer(null)}
         />
       )}

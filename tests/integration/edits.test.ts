@@ -351,3 +351,60 @@ describe.skipIf(!hasPg)('saveEdits: inserts, deletes, one transaction', () => {
     }
   })
 })
+
+describe.skipIf(!hasPg)('date/time and JSON values', () => {
+  it('returns date/time values as the exact text PostgreSQL sent', async () => {
+    const r = await session.execute(
+      `select '2024-02-29'::date as d,
+              '2024-02-29 13:45:12.123456'::timestamp as ts,
+              '2024-02-29 13:45:12.5+03:30'::timestamptz as tstz,
+              '08:15:00'::time as t,
+              array['2024-01-01'::date, null] as ds`
+    )
+    const row = r.page!.rows[0]
+    expect(row.d).toBe('2024-02-29') // no midnight timestamp, no timezone shift
+    expect(row.ts).toBe('2024-02-29 13:45:12.123456') // microseconds kept
+    expect(typeof row.tstz).toBe('string')
+    expect(row.tstz).toMatch(/^2024-02-29 \d\d:\d\d:12\.5[+-]\d\d/)
+    expect(row.t).toBe('08:15:00')
+    expect(row.ds).toEqual(['2024-01-01', null])
+  })
+
+  it('edits a row keyed by its timestamp text and round-trips the value', async () => {
+    const r = await session.execute('select id, created_at from users where id = 20')
+    const createdAt = r.page!.rows[0].created_at as string
+    const plan = await session.planForSelect('select id, created_at from users', ['id', 'created_at'])
+    const res = await session.saveEdits(
+      plan,
+      updates([
+        {
+          rowKey: 1,
+          column: 'created_at',
+          oldValue: createdAt,
+          newValue: '2020-05-06 07:08:09.123456+00',
+          pkValues: [{ column: 'id', value: 20 }]
+        }
+      ])
+    )
+    expect(res.updated).toBe(1)
+    const check = await session.execute(
+      "select created_at = '2020-05-06 07:08:09.123456+00'::timestamptz as same from users where id = 20"
+    )
+    expect(check.page!.rows[0].same).toBe(true)
+  })
+
+  it('saves JSON arrays and objects into jsonb as JSON, not as an array literal', async () => {
+    const plan = await session.planForSelect('select id, meta from users', ['id', 'meta'])
+    for (const value of [[1, 'two', { three: 3 }], { nested: { list: [] } }, 'just a string']) {
+      const res = await session.saveEdits(
+        plan,
+        updates([
+          { rowKey: 1, column: 'meta', oldValue: null, newValue: value, pkValues: [{ column: 'id', value: 21 }] }
+        ])
+      )
+      expect(res.firstError).toBeUndefined()
+      const check = await session.execute('select meta from users where id = 21')
+      expect(check.page!.rows[0].meta).toEqual(value)
+    }
+  })
+})

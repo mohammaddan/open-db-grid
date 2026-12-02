@@ -4516,3 +4516,80 @@ input[type="checkbox"]:checked::after {
 .rdg .row-save-error > .rdg-cell {
   box-shadow: inset 0 1px 0 var(--danger), inset 0 -1px 0 var(--danger);
 }
+
+/* Long / JSON cells: preview plus an expand button */
+.cell-with-expand {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  min-width: 0;
+  width: 100%;
+}
+.cell-with-expand > .cell-json,
+.cell-with-expand > .cell-long {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  cursor: default;
+  text-decoration: none;
+}
+.cell-expand {
+  flex-shrink: 0;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 18px;
+  height: 18px;
+  padding: 0;
+  border: 1px solid var(--border);
+  border-radius: 3px;
+  background: var(--panel-bg-alt);
+  color: var(--fg-muted);
+  cursor: pointer;
+  opacity: 0;
+}
+.rdg-cell:hover .cell-expand,
+.rdg-cell[aria-selected='true'] .cell-expand {
+  opacity: 1;
+}
+.cell-expand:hover {
+  color: var(--accent);
+  border-color: var(--accent);
+}
+.cell-editing-preview {
+  color: var(--fg-dim);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+/* Value modal */
+.value-viewer-small {
+  height: 26px;
+  padding: 0 8px !important;
+  font-size: 11px !important;
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+}
+.value-viewer-textarea.wrap {
+  white-space: pre-wrap !important;
+  word-break: break-word;
+}
+.value-viewer-textarea.is-null {
+  color: var(--null-color) !important;
+  font-style: italic;
+}
+.value-viewer-footer-actions {
+  display: flex;
+  gap: 8px;
+}
+.value-viewer-footer-actions .btn {
+  height: 26px;
+  padding: 0 12px;
+}
+.value-viewer-error {
+  color: var(--danger);
+}

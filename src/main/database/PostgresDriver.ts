@@ -16,7 +16,7 @@
 // is a UX aid only (friendly messages, confirm dialogs) — never a security
 // boundary.
 
-import { Pool, Client, type PoolClient } from 'pg'
+import { Pool, Client, types as pgTypes, type PoolClient } from 'pg'
 import { randomUUID } from 'node:crypto'
 import type { DbConnection } from '@shared/models/connection'
 import type {
@@ -136,7 +136,8 @@ export class PostgresDriverSession implements DriverSession {
       connectionTimeoutMillis: conn.config.connectTimeoutMs,
       max: conn.config.poolSize,
       idleTimeoutMillis: 60_000,
-      options: options.join(' ')
+      options: options.join(' '),
+      types: RAW_TEMPORAL_TYPES
     })
 
     // Second, independent engine-level guarantee for read-only connections:
@@ -749,7 +750,10 @@ export class PostgresDriverSession implements DriverSession {
         for (const [rowKey, rowEdits] of groups) {
           currentRowKey = rowKey
           const pk = fullPk(rowEdits[0].pkValues)
-          const setCols = rowEdits.map((e) => ({ column: planResolveColumn(plan, e.column), newValue: e.newValue }))
+          const setCols = rowEdits.map((e) => ({
+            column: planResolveColumn(plan, e.column),
+            newValue: toParam(plan, e.column, e.newValue)
+          }))
           const stmt = pk ? buildParameterizedUpdate(schema, table, setCols, pk) : null
           if (!stmt) {
             skipped++
@@ -765,7 +769,7 @@ export class PostgresDriverSession implements DriverSession {
           currentRowKey = ins.rowKey
           const values = Object.entries(ins.values)
             .filter(([key]) => insertableByKey.get(key)?.insertable === true)
-            .map(([key, value]) => ({ column: planResolveColumn(plan, key), value }))
+            .map(([key, value]) => ({ column: planResolveColumn(plan, key), value: toParam(plan, key, value) }))
           const stmt = buildParameterizedInsert(schema, table, values, returning)
           executedStatements.push(stmt.sql)
           const res = await client.query(stmt.sql, stmt.params)
@@ -997,6 +1001,35 @@ async tableColumns(schema: string, table: string): Promise<TableColumnMeta[]> {
     await this.pool.end().catch(() => undefined)
     if (this.tunnel) await this.tunnel.close().catch(() => undefined)
   }
+}
+
+/**
+ * Date/time values stay the exact text PostgreSQL sent. JS Date objects would
+ * shift them into the app's timezone, drop microseconds and turn `date` into
+ * a midnight timestamp, and an edited row could then miss its own primary key.
+ */
+const TEMPORAL_OIDS = new Set([1082, 1083, 1114, 1184, 1266]) // date, time, timestamp, timestamptz, timetz
+const TEMPORAL_ARRAY_OIDS = new Set([1182, 1183, 1115, 1185, 1270])
+const TEXT_ARRAY_OID = 1009
+const RAW_TEMPORAL_TYPES = {
+  getTypeParser: (oid: number, format?: 'text' | 'binary'): ((value: string) => unknown) => {
+    if (format !== 'binary') {
+      if (TEMPORAL_OIDS.has(oid)) return (value: string) => value
+      if (TEMPORAL_ARRAY_OIDS.has(oid)) {
+        // parse like text[]: an array of the raw element strings
+        return pgTypes.getTypeParser(TEXT_ARRAY_OID as never, 'text')
+      }
+    }
+    return pgTypes.getTypeParser(oid, format)
+  }
+}
+
+/** json/jsonb parameters go over the wire as JSON text: node-postgres would
+ *  otherwise send a JS array as a PostgreSQL array literal */
+function toParam(plan: SafeEditPlan, key: string, value: unknown): unknown {
+  if (value === null || value === undefined) return value
+  const dataType = plan.columns.find((c) => c.key === key)?.dataType ?? ''
+  return /^jsonb?$/i.test(dataType) ? JSON.stringify(value) : value
 }
 
 function planResolveColumn(plan: SafeEditPlan, key: string): string {
