@@ -9,7 +9,9 @@ export interface ApiErrorShape {
   detail?: string
   hint?: string
   position?: number
+  context?: string
   code?: string
+  statementIndex?: number
 }
 
 /** Extracts structured error information thrown over the IPC boundary. */
@@ -23,7 +25,9 @@ export function extractApiError(err: unknown): QueryErrorInfo {
         detail: e.detail,
         hint: e.hint,
         position: e.position,
-        code: e.code
+        context: e.context,
+        code: e.code,
+        statementIndex: e.statementIndex
       }
     }
   }

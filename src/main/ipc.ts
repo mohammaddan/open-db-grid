@@ -13,7 +13,8 @@ import type { ExplorerService } from './services/ExplorerService'
 import type { TransactionService } from './services/TransactionService'
 import type { HistoryService, SavedQueriesService } from './services/HistoryService'
 import type { SettingsService } from './services/SettingsService'
-import { toQueryErrorInfo, DatabaseError } from './database/errors'
+import { toQueryErrorInfo } from './database/errors'
+import type { IpcEnvelope } from '@shared/ipc/contract'
 import type { AppSettings } from '@shared/models/settings'
 import type { HistoryEntry, SavedQuery } from '@shared/models/history'
 import type { SafeEditPlan, PendingEdit } from '@shared/models/explorer'
@@ -36,20 +37,14 @@ export function registerIpc(services: AppServices): void {
     channel: string,
     fn: (...args: TArgs) => Promise<TResult>
   ): void => {
-    ipcMain.handle(channel, async (_event, ...args: TArgs): Promise<TResult> => {
+    // Errors travel as data: Electron only forwards a rejected handler's
+    // message, which would drop sqlState/position/hint/statementIndex.
+    // The preload unwraps this envelope and rejects with the full info.
+    ipcMain.handle(channel, async (_event, ...args: TArgs): Promise<IpcEnvelope<TResult>> => {
       try {
-        return await fn(...args)
+        return { ok: true, value: await fn(...args) }
       } catch (err) {
-        const info = toQueryErrorInfo(err)
-        throw new DatabaseError({
-          message: info.message,
-          sqlState: info.sqlState,
-          detail: info.detail,
-          hint: info.hint,
-          context: info.context,
-          position: info.position,
-          code: info.code
-        })
+        return { ok: false, error: toQueryErrorInfo(err) }
       }
     })
   }

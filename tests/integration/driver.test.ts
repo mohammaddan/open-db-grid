@@ -179,10 +179,35 @@ describe.skipIf(!hasPg)('Query execution + cursor paging', () => {
     expect(stray.message).toMatch(/no transaction in progress/)
   })
 
+  it('EXPLAIN ANALYZE of a DELETE reports a plan but deletes nothing', async () => {
+    const count = async (): Promise<number> => {
+      const r = await session.execute('select count(*)::int as n from order_items')
+      return Number(r.page?.rows[0]?.n)
+    }
+    const before = await count()
+    expect(before).toBeGreaterThan(0)
+    const plan = await session.explain('delete from order_items', true)
+    expect(plan.rows.join('\n')).toMatch(/Delete on order_items/)
+    expect(await count()).toBe(before)
+
+    // inside a user transaction it rolls back to a savepoint, keeping the txn usable
+    await session.execute('BEGIN')
+    await session.execute("insert into order_items (user_id, amount) values (1, 6.66)")
+    await session.explain('delete from order_items', true)
+    expect(await count()).toBe(before + 1)
+    await session.execute('ROLLBACK')
+    expect(await count()).toBe(before)
+  })
+
   it('reports structured errors: SQLSTATE and position', async () => {
+    // position is relative to the user's SQL, not the DECLARE CURSOR wrapper
     await expect(
       session.execute('select nonexistent_col from users limit 1')
-    ).rejects.toMatchObject({ sqlState: '42703' })
+    ).rejects.toMatchObject({ sqlState: '42703', position: 8 })
+    await expect(session.explain('select nope from users', false)).rejects.toMatchObject({
+      sqlState: '42703',
+      position: 8
+    })
 
     await expect(session.execute('selec 1')).rejects.toMatchObject({
       sqlState: '42601',

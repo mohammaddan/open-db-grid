@@ -14,12 +14,14 @@ export function ConfirmDialog(): JSX.Element | null {
         <div className="modal-message">{confirm.message}</div>
         {confirm.detail && <pre className="modal-detail">{confirm.detail}</pre>}
         <div className="modal-actions">
-          <button className="btn" onClick={dismiss}>
+          {/* dangerous prompts focus Cancel, so a reflexive Enter or a
+              repeated Ctrl+Enter doesn't run the statement */}
+          <button className="btn" onClick={dismiss} autoFocus={Boolean(confirm.danger)}>
             Cancel
           </button>
           <button
             className={'btn ' + (confirm.danger ? 'danger' : 'primary')}
-            autoFocus
+            autoFocus={!confirm.danger}
             onClick={() => {
               dismiss()
               confirm.onConfirm()

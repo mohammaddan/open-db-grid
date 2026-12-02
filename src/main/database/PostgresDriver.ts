@@ -393,14 +393,25 @@ export class PostgresDriverSession implements DriverSession {
     const pid = await this.backendPid(client)
     const key = randomUUID()
     this.inFlight.set(key, { client, pid })
+    // EXPLAIN ANALYZE really executes the statement: undo it afterwards so
+    // profiling an UPDATE/DELETE never changes data (a savepoint inside the
+    // user's own transaction, a throwaway transaction otherwise)
+    const inUserTxn = this.txnClient !== null
+    const guard = analyze ? (inUserTxn ? 'SAVEPOINT dbg_explain' : 'BEGIN') : null
+    const undo = inUserTxn ? 'ROLLBACK TO SAVEPOINT dbg_explain' : 'ROLLBACK'
     try {
+      if (guard) await client.query(guard)
       const res = await client.query<{ 'QUERY PLAN': string }>(`${body}\n${sql}`)
       return { rows: res.rows.map((r) => r['QUERY PLAN']), durationMs: Date.now() - startedAt }
     } catch (err) {
-      throw toQueryErrorInfo(err)
+      throw shiftPosition(toQueryErrorInfo(err), body.length + 1)
     } finally {
+      if (guard) {
+        await client.query(undo).catch(() => undefined)
+        if (inUserTxn) await client.query('RELEASE SAVEPOINT dbg_explain').catch(() => undefined)
+      }
       this.inFlight.delete(key)
-      if (!this.txnClient) client.release()
+      if (!inUserTxn) client.release()
     }
   }
 
@@ -452,11 +463,12 @@ export class PostgresDriverSession implements DriverSession {
   ): Promise<QueryPage> {
     const client = this.txnClient ?? (await this.pool.connect())
     const cursorName = `cur_${sessionId.replace(/-/g, '')}`
+    const declare = `DECLARE "${cursorName}" SCROLL CURSOR FOR `
     const pid = await this.backendPid(client)
     this.inFlight.set(sessionId, { client, pid })
     try {
       if (!this.txnClient) await client.query('BEGIN READ ONLY')
-      await client.query(`DECLARE "${cursorName}" SCROLL CURSOR FOR ${sql}`)
+      await client.query(declare + sql)
       const fetched = await this.fetchRows(client, cursorName, pageSize)
       const columns = this.columnsFromRes(fetched)
 
@@ -494,7 +506,8 @@ export class PostgresDriverSession implements DriverSession {
       return { columns, rows, hasMore, fetched: rows.length, totalRows }
     } catch (err) {
       await this.safeReleaseAfterOpen(client)
-      throw toQueryErrorInfo(err)
+      // positions count the DECLARE prefix; report them against the user's SQL
+      throw shiftPosition(toQueryErrorInfo(err), declare.length)
     } finally {
       this.inFlight.delete(sessionId)
     }
@@ -913,4 +926,11 @@ async tableColumns(schema: string, table: string): Promise<TableColumnMeta[]> {
 function planResolveColumn(plan: SafeEditPlan, key: string): string {
   const col = plan.columns.find((c) => c.key === key)
   return col?.column ?? key
+}
+
+/** Re-bases a server error position after `prefixLength` wrapper characters. */
+function shiftPosition(info: QueryErrorInfo, prefixLength: number): QueryErrorInfo {
+  if (info.position === undefined) return info
+  const position = info.position - prefixLength
+  return { ...info, position: position > 0 ? position : undefined }
 }

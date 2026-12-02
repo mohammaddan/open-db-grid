@@ -337,11 +337,10 @@ export function classifyStatement(sql: string): ClassifiedStatement {
   const keyword = lead.keyword
 
   const rest = stripLeadingKeyword(sql, keyword)
-  const upperRest = rest.toUpperCase()
-  const hasWhere = /\bWHERE\b/.test(upperRest)
-
-  let isBareDml = false
-  if ((kind === 'DELETE' || kind === 'UPDATE') && !hasWhere) isBareDml = true
+  // only a WHERE belonging to the DELETE/UPDATE itself counts — not one in a
+  // subquery, a CTE or a string literal
+  const isBareDml =
+    (kind === 'DELETE' || kind === 'UPDATE') && !hasTopLevelWhere(sqlTokens(sql), lead.nextIndex)
   const isDangerous = DANGEROUS.has(kind) || isBareDml
 
   let producesResult = RESULT_PRODUCING.has(kind)
@@ -403,4 +402,16 @@ export function transactionControl(sql: string): TransactionControl | null {
   if (/^(COMMIT|END)\b/i.test(s)) return 'commit'
   if (/^(ROLLBACK|ABORT)\b/i.test(s)) return /\bTO\b/i.test(s) ? null : 'rollback'
   return null
+}
+
+/** True when a WHERE keyword appears at parenthesis depth 0 from token `from` on. */
+function hasTopLevelWhere(tokens: string[], from: number): boolean {
+  let depth = 0
+  for (let i = from; i < tokens.length; i++) {
+    const t = tokens[i]
+    if (t === '(') depth++
+    else if (t === ')') depth--
+    else if (depth === 0 && t.toUpperCase() === 'WHERE') return true
+  }
+  return false
 }

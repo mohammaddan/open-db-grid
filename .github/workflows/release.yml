@@ -21,8 +21,13 @@ permissions:
   contents: write
 
 jobs:
+  # a tag only ships after the full suite (incl. real-Postgres tests) passes
+  test:
+    uses: ./.github/workflows/ci.yml
+
   release-deb:
     name: Build & Release DEB
+    needs: test
     runs-on: ubuntu-latest
 
     steps:

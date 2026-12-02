@@ -46,7 +46,11 @@ export class QueryService {
   /** Executes a script (multiple statements) sequentially, stopping on error. */
   async executeScript(req: ExecuteRequest): Promise<ExecuteResult> {
     const session = await this.connections.ensureSession(req.connectionId)
-    const statements = splitSqlStatements(req.sql)
+    const statements = req.statements
+      ? req.statements
+          .map((text, index) => ({ text: text.trim(), index }))
+          .filter((s) => s.text.length > 0)
+      : splitSqlStatements(req.sql)
     if (statements.length === 0) {
       return { kind: 'UTILITY', sql: req.sql, durationMs: 0, message: 'Nothing to execute.' }
     }
@@ -60,7 +64,8 @@ export class QueryService {
       if (session.readOnly && classified.isModifying) {
         throw new DatabaseError({
           message: `Statement ${stmt.index + 1} blocked: "${classified.kind}" modifies data/schema and this connection is read-only.`,
-          sqlState: '25006'
+          sqlState: '25006',
+          statementIndex: stmt.index
         })
       }
       try {
@@ -72,13 +77,13 @@ export class QueryService {
           res.sessionId = undefined
         }
         lastResult = res
-        if (res.page) lastRows = res
+        if (res.page) lastRows = { ...res, resultStatementIndex: stmt.index }
         await this.record(req.connectionId, stmt.text, res, undefined)
       } catch (err) {
         const info = toQueryErrorInfo(err)
         await this.record(req.connectionId, stmt.text, undefined, info)
         throw new DatabaseError(
-          { ...info, message: `Statement ${stmt.index + 1} failed: ${info.message}` },
+          { ...info, message: `Statement ${stmt.index + 1} failed: ${info.message}`, statementIndex: stmt.index },
           info.code
         )
       }

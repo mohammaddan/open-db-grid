@@ -8,8 +8,9 @@ import type {
   RelationForeignKey
 } from '@shared/models/result'
 import type { SafeEditPlan, PendingEdit, BrowseTarget } from '@shared/models/explorer'
-import { splitSqlStatements, statementsForSelection } from '@shared/sql/splitter'
-import { classifyStatement } from '@shared/sql/classifier'
+import { splitSqlStatements, statementsForSelection, type SplitStatement } from '@shared/sql/splitter'
+import { assessStatements } from '@shared/sql/safety'
+import { locateError } from '@shared/sql/errorLocation'
 import { buildBrowseSql, type FilterCondition } from '@shared/sql/filters'
 import { useUiStore } from './ui'
 import { useSettingsStore } from './settings'
@@ -286,7 +287,8 @@ export const useEditorStore = create<EditorState>((set, get) => ({
         )
       }))
     } catch (err) {
-      const info = extractApiError(err)
+      // positions here aren't relative to the editor text
+      const info = { ...extractApiError(err), position: undefined }
       set((s) => ({
         tabs: s.tabs.map((t) => (t.id === tabId ? { ...t, running: false, error: info } : t))
       }))
@@ -460,7 +462,8 @@ export const useEditorStore = create<EditorState>((set, get) => ({
         )
       }))
     } catch (err) {
-      const info = extractApiError(err)
+      // positions here aren't relative to the editor text
+      const info = { ...extractApiError(err), position: undefined }
       set((s) => ({
         tabs: s.tabs.map((t) => (t.id === id ? { ...t, running: false, error: info } : t))
       }))
@@ -584,7 +587,8 @@ export const useEditorStore = create<EditorState>((set, get) => ({
         }))
       }
     } catch (err) {
-      const info = extractApiError(err)
+      // positions here aren't relative to the editor text
+      const info = { ...extractApiError(err), position: undefined }
       set((s) => ({
         tabs: s.tabs.map((t) => (t.id === tabId ? { ...t, running: false, error: info } : t))
       }))
@@ -656,7 +660,8 @@ async cancelRun(tabId) {
       const page = await window.api.query.page(tab.connectionId, tab.result.sessionId, 500)
       appendPage(get, tabId, page)
     } catch (err) {
-      const info = extractApiError(err)
+      // positions here aren't relative to the editor text
+      const info = { ...extractApiError(err), position: undefined }
       useUiStore.getState().pushToast('error', info.message)
       set((s) => ({
         tabs: s.tabs.map((t) => (t.id === tabId ? { ...t, error: info } : t))
@@ -707,7 +712,7 @@ async cancelRun(tabId) {
         )
       }))
     } catch (err) {
-      const info = extractApiError(err)
+      const info = locateError(extractApiError(err), tab.sql, [stmts[0]])
       set((s) => ({
         tabs: s.tabs.map((t) => (t.id === tabId ? { ...t, running: false, error: info } : t))
       }))
@@ -770,99 +775,50 @@ async run(tabId, mode) {
       return
     }
 
-    const readonly =
-      useConnectionsStore.getState().openInfo[tab.connectionId]?.readOnly ?? false
-    const first = classifyStatement(statements[0].text)
-    if (readonly && first.isModifying) {
-      useUiStore.getState().pushToast(
-        'error',
-        'Blocked: connection "' + conn.name + '" is read-only. "' + first.kind + '" is not allowed.'
-      )
+    const readOnly =
+      (useConnectionsStore.getState().openInfo[tab.connectionId]?.readOnly ?? false) ||
+      conn.accessMode === 'read-only'
+    const settings = useSettingsStore.getState().settings
+    const verdict = assessStatements(
+      statements.map((x) => x.text),
+      { readOnly, production: conn.production, protection: settings.protection }
+    )
+    // the statements are captured now: confirming runs exactly these, even if
+    // the editor text or selection changes while the dialog is open
+    const connectionId = tab.connectionId
+    const go = (): Promise<void> => runStatements(tabId, connectionId, sql, statements)
+    if (verdict.action === 'block') {
+      useUiStore
+        .getState()
+        .pushToast('error', `Blocked statement ${verdict.statement.index + 1}: ${verdict.reason}`)
       return
     }
-    const settings = useSettingsStore.getState().settings
-    if (first.isDangerous && settings.protection.confirmDangerous) {
-      const preview = statements[0].text.slice(0, 160)
+    if (verdict.action === 'confirm') {
+      const n = verdict.flagged.length
       useUiStore.getState().requestConfirm({
-        title: first.kind + ' — potentially destructive',
-        message: (statements[0].text.length > 160 ? preview + '…' : preview) || first.kind,
-        detail:
-          first.kind === 'DELETE' || first.kind === 'TRUNCATE' || first.kind === 'DROP'
-            ? 'This statement permanently removes data or schema objects. It cannot be undone.'
-            : undefined,
-        confirmLabel: 'Run ' + first.kind,
+        title: conn.production
+          ? `Run on production — ${conn.name}?`
+          : `${n === 1 ? verdict.flagged[0].kind : n + ' statements'} — potentially destructive`,
+        message:
+          n === 1
+            ? statements.length > 1
+              ? 'This script contains a statement that needs a second look.'
+              : 'This statement needs a second look.'
+            : `This script contains ${n} statements that need a second look.`,
+        detail: verdict.flagged
+          .map((f) => {
+            const preview = f.text.replace(/\s+/g, ' ')
+            const label = statements.length > 1 ? `#${f.index + 1} ` : ''
+            return `${label}${f.reason}\n   ${preview.length > 140 ? preview.slice(0, 140) + '…' : preview}`
+          })
+          .join('\n\n'),
+        confirmLabel: 'Run anyway',
         danger: true,
-        onConfirm: () => void get().run(tabId, mode)
+        onConfirm: () => void go()
       })
       return
     }
-
-    // release any previous cursor session before re-running
-    const prevTab = get().tabs.find((t) => t.id === tabId)
-    if (prevTab?.result?.sessionId && prevTab.connectionId) {
-      void window.api.query.close(prevTab.connectionId, prevTab.result.sessionId)
-    }
-
-    // caller-chosen session key so a hung FIRST page is cancellable
-    const runningKey = crypto.randomUUID()
-    set((s) => ({
-      tabs: s.tabs.map((t) =>
-        t.id === tabId
-          ? { ...t, running: true, runningKey, error: null, pending: [], plan: null }
-          : t
-      )
-    }))
-
-    try {
-      const isMulti = mode === 'all' || statements.length > 1
-      const req = {
-        connectionId: tab.connectionId,
-        sql: statements.map((x) => x.text).join(';\n'),
-        pageSize: tab.pageSize ?? 500,
-        sessionKey: runningKey
-      }
-      const result = isMulti
-        ? await window.api.query.executeScript(req)
-        : await window.api.query.execute({ ...req, sql: statements[0].text })
-
-      let plan: SafeEditPlan | null = null
-      if (result.page) {
-        const stmtText = statements[0].text
-        // sequential on purpose: the result cursor already holds a pooled
-        // client, so don't ask the pool for two more at once
-        plan = await fetchPlan(tab.connectionId, stmtText, result).catch(() => null)
-        const fks = await fetchResultForeignKeys(tab.connectionId, result)
-        if (fks.length > 0) result.foreignKeys = fks
-      }
-
-      set((s) => ({
-        tabs: s.tabs.map((t) =>
-          t.id === tabId
-            ? {
-                ...t,
-                running: false,
-                runningKey: undefined,
-                result,
-                plan,
-                pageNumber: 1,
-                hasMore: result.page?.hasMore ?? false,
-                error: null,
-                pending: []
-              }
-            : t
-        )
-      }))
-    } catch (err) {
-      const info = extractApiError(err)
-      set((s) => ({
-        tabs: s.tabs.map((t) =>
-          t.id === tabId ? { ...t, running: false, runningKey: undefined, error: info } : t
-        )
-      }))
-    } finally {
-      // BEGIN/COMMIT/ROLLBACK in the editor change the transaction badge
-      void get().refreshTxnState(tab.connectionId)
-    }
+    await go()
   },
 applyEdit(tabId, rowKey, column, oldValue, newValue, pkValues) {
     set((s) => ({
@@ -1024,6 +980,77 @@ async function fetchResultForeignKeys(
     })
   }
   return out
+}
+
+/**
+ * Executes already-assessed statements in a query tab. Kept separate from
+ * run() so a confirmation dialog runs exactly what was checked.
+ */
+async function runStatements(
+  tabId: string,
+  connectionId: string,
+  sql: string,
+  statements: SplitStatement[]
+): Promise<void> {
+  const { getState, setState } = useEditorStore
+  const update = (patch: Partial<EditorTab>): void =>
+    setState((s) => ({ tabs: s.tabs.map((t) => (t.id === tabId ? { ...t, ...patch } : t)) }))
+
+  const prevTab = getState().tabs.find((t) => t.id === tabId)
+  // a second Ctrl+Enter while the first run is in flight is ignored
+  if (!prevTab || prevTab.running) return
+  // release any previous cursor session before re-running
+  if (prevTab.result?.sessionId && prevTab.connectionId) {
+    void window.api.query.close(prevTab.connectionId, prevTab.result.sessionId)
+  }
+
+  // caller-chosen session key so a hung FIRST page is cancellable
+  const runningKey = crypto.randomUUID()
+  update({ running: true, runningKey, error: null, pending: [], plan: null })
+
+  try {
+    const req = {
+      connectionId,
+      sql: statements.map((x) => x.text).join(';\n'),
+      pageSize: prevTab.pageSize ?? 500,
+      sessionKey: runningKey
+    }
+    const result =
+      statements.length > 1
+        ? await window.api.query.executeScript({ ...req, statements: statements.map((x) => x.text) })
+        : await window.api.query.execute({ ...req, sql: statements[0].text })
+
+    let plan: SafeEditPlan | null = null
+    if (result.page) {
+      // the edit plan must come from the statement that produced these rows
+      const source = statements[result.resultStatementIndex ?? 0]
+      // sequential on purpose: the result cursor already holds a pooled
+      // client, so don't ask the pool for two more at once
+      plan = source ? await fetchPlan(connectionId, source.text, result).catch(() => null) : null
+      const fks = await fetchResultForeignKeys(connectionId, result)
+      if (fks.length > 0) result.foreignKeys = fks
+    }
+
+    update({
+      running: false,
+      runningKey: undefined,
+      result,
+      plan,
+      pageNumber: 1,
+      hasMore: result.page?.hasMore ?? false,
+      error: null,
+      pending: []
+    })
+  } catch (err) {
+    update({
+      running: false,
+      runningKey: undefined,
+      error: locateError(extractApiError(err), sql, statements)
+    })
+  } finally {
+    // BEGIN/COMMIT/ROLLBACK in the editor change the transaction badge
+    void getState().refreshTxnState(connectionId)
+  }
 }
 
 function appendPage(

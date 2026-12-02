@@ -1,0 +1,79 @@
+// Pre-flight safety assessment for a batch of statements about to run from
+// the editor. Every statement is checked, not just the first: a script like
+// `BEGIN; DELETE FROM users;` must still be caught.
+//
+// This is ergonomics, not the security boundary: read-only connections are
+// enforced by the engine (default_transaction_read_only). See classifier.ts.
+
+import { classifyStatement, type ClassifiedStatement, type StatementKind } from './classifier'
+import type { ProtectionSettings } from '@shared/models/settings'
+
+export interface SafetyContext {
+  readOnly: boolean
+  production: boolean
+  protection: ProtectionSettings
+}
+
+export interface FlaggedStatement {
+  /** position in the batch being assessed (0-based) */
+  index: number
+  kind: StatementKind
+  text: string
+  reason: string
+}
+
+export type SafetyVerdict =
+  | { action: 'run' }
+  | { action: 'block'; reason: string; statement: FlaggedStatement }
+  | { action: 'confirm'; flagged: FlaggedStatement[] }
+
+/** Kinds that never change data or schema on their own. */
+const HARMLESS = new Set<StatementKind>(['SELECT', 'SHOW', 'EXPLAIN', 'BEGIN', 'COMMIT', 'ROLLBACK', 'SET'])
+
+/**
+ * EXPLAIN ANALYZE executes the statement it explains; classify that inner
+ * statement instead of the EXPLAIN wrapper.
+ */
+function effectiveClassification(text: string): ClassifiedStatement {
+  const c = classifyStatement(text)
+  if (c.kind !== 'EXPLAIN' || !/\bANALY[SZ]E\b/i.test(c.rest)) return c
+  const m = /\b(WITH|SELECT|INSERT|UPDATE|DELETE|MERGE|VALUES|TABLE|CREATE|EXECUTE)\b/i.exec(c.rest)
+  if (!m) return { ...c, kind: 'UNKNOWN' }
+  return classifyStatement(c.rest.slice(m.index))
+}
+
+export function assessStatements(texts: string[], ctx: SafetyContext): SafetyVerdict {
+  const flagged: FlaggedStatement[] = []
+  for (let index = 0; index < texts.length; index++) {
+    const text = texts[index]
+    const c = effectiveClassification(text)
+    const at = (reason: string): FlaggedStatement => ({ index, kind: c.kind, text, reason })
+
+    if (ctx.readOnly && c.isModifying) {
+      return {
+        action: 'block',
+        reason: `"${c.kind}" modifies data or schema and this connection is read-only.`,
+        statement: at('read-only connection')
+      }
+    }
+    if (ctx.protection.blockDestructiveDDL && (c.kind === 'DROP' || c.kind === 'TRUNCATE')) {
+      return {
+        action: 'block',
+        reason: `"${c.kind}" is blocked by the "block destructive DDL" protection setting.`,
+        statement: at('blocked by settings')
+      }
+    }
+
+    if (ctx.protection.confirmDangerous && c.isDangerous) {
+      flagged.push(
+        at(c.isBareDml ? `${c.kind} without a WHERE clause affects every row` : `${c.kind} cannot be undone`)
+      )
+    } else if (ctx.production && !HARMLESS.has(c.kind)) {
+      // fail closed: unrecognised commands (REINDEX, LOCK, …) also need a yes
+      flagged.push(
+        at(c.isModifying ? `${c.kind} on a production connection` : `unrecognised command on a production connection`)
+      )
+    }
+  }
+  return flagged.length > 0 ? { action: 'confirm', flagged } : { action: 'run' }
+}

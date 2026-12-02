@@ -185,7 +185,7 @@ export interface FormattingSettings {
 export interface ProtectionSettings {
   /** show a confirmation dialog before dangerous statements (DROP/TRUNCATE/DELETE-no-where) */
   confirmDangerous: boolean
-  /** when true, DROP/TRUNCATE are blocked entirely for non-production connections too */
+  /** when true, DROP/TRUNCATE are refused outright from the editor on every connection */
   blockDestructiveDDL: boolean
 }
 

@@ -42,6 +42,12 @@ export interface ExecuteRequest {
    * cancelled (the driver reuses it as the cursor session / run key).
    */
   sessionKey?: string
+  /**
+   * Scripts: the already-split statements, run in order. Sent as an array so
+   * the main process never re-splits joined text (a trailing line comment
+   * would swallow the joining semicolon).
+   */
+  statements?: string[]
 }
 
 export interface ExplainRequest {
@@ -83,6 +89,8 @@ export interface ExecuteResult {
   totalRows?: number
   /** DDL / utility informational result */
   message?: string
+  /** scripts: 0-based index of the statement whose rows are shown */
+  resultStatementIndex?: number
   /** returned by script execution: results of each statement */
   statements?: ScriptStatementResult
   warning?: string
@@ -122,6 +130,8 @@ export interface QueryErrorInfo {
   context?: string
   /** node-postgres fallback errors (timeouts etc.) carry a code */
   code?: string
+  /** scripts: 0-based index of the statement that failed */
+  statementIndex?: number
 }
 
 // ---------------------------------------------------------------------------

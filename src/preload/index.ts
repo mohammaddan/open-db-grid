@@ -1,7 +1,7 @@
 import type { FilterCondition } from '@shared/sql/filters'
 import { contextBridge, ipcRenderer } from 'electron'
 import { IPC } from '@shared/ipc/channels'
-import type { RendererApi } from '@shared/ipc/contract'
+import type { RendererApi, IpcEnvelope } from '@shared/ipc/contract'
 import type {
   ConnectionSaveRequest,
   ConnectionTestRequest
@@ -12,85 +12,95 @@ import type { SafeEditPlan, PendingEdit } from '@shared/models/explorer'
 import type { AppSettings } from '@shared/models/settings'
 import type { SavedQuery } from '@shared/models/history'
 
+/**
+ * Invokes a main-process handler and unwraps its IpcEnvelope, rejecting with
+ * the full QueryErrorInfo (a plain object survives the context bridge).
+ */
+async function call(channel: string, ...args: unknown[]): Promise<any> {
+  const res = (await ipcRenderer.invoke(channel, ...args)) as IpcEnvelope<unknown>
+  if (!res.ok) throw res.error
+  return res.value
+}
+
 const api: RendererApi = {
   app: {
-    info: () => ipcRenderer.invoke(IPC.appInfo)
+    info: () => call(IPC.appInfo)
   },
   connections: {
-    list: () => ipcRenderer.invoke(IPC.connectionsList),
-    save: (req: ConnectionSaveRequest) => ipcRenderer.invoke(IPC.connectionsSave, req),
-    remove: (id: string) => ipcRenderer.invoke(IPC.connectionsDelete, id),
-    duplicate: (id: string) => ipcRenderer.invoke(IPC.connectionsDuplicate, id),
-    test: (req: ConnectionTestRequest) => ipcRenderer.invoke(IPC.connectionsTest, req),
-    connect: (id: string) => ipcRenderer.invoke(IPC.connectionsConnect, id),
-    disconnect: (id: string) => ipcRenderer.invoke(IPC.connectionsDisconnect, id),
-    listOpen: () => ipcRenderer.invoke(IPC.connectionsListOpen),
-    touch: (id: string) => ipcRenderer.invoke(IPC.connectionsTouch, id),
-    dbInfo: (id: string) => ipcRenderer.invoke(IPC.connectionsDbInfo, id)
+    list: () => call(IPC.connectionsList),
+    save: (req: ConnectionSaveRequest) => call(IPC.connectionsSave, req),
+    remove: (id: string) => call(IPC.connectionsDelete, id),
+    duplicate: (id: string) => call(IPC.connectionsDuplicate, id),
+    test: (req: ConnectionTestRequest) => call(IPC.connectionsTest, req),
+    connect: (id: string) => call(IPC.connectionsConnect, id),
+    disconnect: (id: string) => call(IPC.connectionsDisconnect, id),
+    listOpen: () => call(IPC.connectionsListOpen),
+    touch: (id: string) => call(IPC.connectionsTouch, id),
+    dbInfo: (id: string) => call(IPC.connectionsDbInfo, id)
   },
   groups: {
-    list: () => ipcRenderer.invoke(IPC.groupsList),
-    save: (g) => ipcRenderer.invoke(IPC.groupsSave, g),
-    remove: (id: string) => ipcRenderer.invoke(IPC.groupsDelete, id),
+    list: () => call(IPC.groupsList),
+    save: (g) => call(IPC.groupsSave, g),
+    remove: (id: string) => call(IPC.groupsDelete, id),
     move: (groupId: string, newParentId: string | null, order: number) =>
-      ipcRenderer.invoke(IPC.groupsMove, groupId, newParentId, order)
+      call(IPC.groupsMove, groupId, newParentId, order)
   },
   query: {
-    execute: (req: ExecuteRequest) => ipcRenderer.invoke(IPC.queryExecute, req),
-    executeScript: (req: ExecuteRequest) => ipcRenderer.invoke(IPC.queryExecuteScript, req),
-    explain: (req: ExplainRequest) => ipcRenderer.invoke(IPC.queryExplain, req),
+    execute: (req: ExecuteRequest) => call(IPC.queryExecute, req),
+    executeScript: (req: ExecuteRequest) => call(IPC.queryExecuteScript, req),
+    explain: (req: ExplainRequest) => call(IPC.queryExplain, req),
     page: (connectionId: string, sessionId: string, pageSize?: number, pageNumber?: number) =>
-      ipcRenderer.invoke(IPC.queryPage, connectionId, sessionId, pageSize, pageNumber),
+      call(IPC.queryPage, connectionId, sessionId, pageSize, pageNumber),
     cancel: (connectionId: string, sessionId: string) =>
-      ipcRenderer.invoke(IPC.queryCancel, connectionId, sessionId),
+      call(IPC.queryCancel, connectionId, sessionId),
     close: (connectionId: string, sessionId: string) =>
-      ipcRenderer.invoke(IPC.queryClose, connectionId, sessionId),
-    exportResult: (req: ExportRequest) => ipcRenderer.invoke(IPC.queryExport, req),
+      call(IPC.queryClose, connectionId, sessionId),
+    exportResult: (req: ExportRequest) => call(IPC.queryExport, req),
     saveEdits: (connectionId: string, plan: SafeEditPlan, edits: PendingEdit[]) =>
-      ipcRenderer.invoke(IPC.querySaveEdits, connectionId, plan, edits)
+      call(IPC.querySaveEdits, connectionId, plan, edits)
   },
   explorer: {
-    children: (req: ExplorerChildrenRequest) => ipcRenderer.invoke(IPC.explorerChildren, req),
+    children: (req: ExplorerChildrenRequest) => call(IPC.explorerChildren, req),
     plan: (connectionId: string, sql: string, columns: string[]) =>
-      ipcRenderer.invoke(IPC.explorerPlan, connectionId, sql, columns),
+      call(IPC.explorerPlan, connectionId, sql, columns),
     browse: (
       connectionId: string,
       target: BrowseTarget,
       pageSize?: number,
       pageNumber?: number,
       filters?: FilterCondition[]
-    ) => ipcRenderer.invoke(IPC.explorerBrowse, connectionId, target, pageSize, pageNumber, filters),
+    ) => call(IPC.explorerBrowse, connectionId, target, pageSize, pageNumber, filters),
     structure: (connectionId: string, target: BrowseTarget) =>
-      ipcRenderer.invoke(IPC.explorerStructure, connectionId, target),
+      call(IPC.explorerStructure, connectionId, target),
     searchTables: (connectionId: string, query: string) =>
-      ipcRenderer.invoke(IPC.explorerSearchTables, connectionId, query),
+      call(IPC.explorerSearchTables, connectionId, query),
     foreignKeys: (connectionId: string, tableOids: number[]) =>
-      ipcRenderer.invoke(IPC.explorerForeignKeys, connectionId, tableOids)
+      call(IPC.explorerForeignKeys, connectionId, tableOids)
   },
   txn: {
-    status: (connectionId: string) => ipcRenderer.invoke(IPC.txnStatus, connectionId),
-    begin: (connectionId: string) => ipcRenderer.invoke(IPC.txnBegin, connectionId),
-    commit: (connectionId: string) => ipcRenderer.invoke(IPC.txnCommit, connectionId),
-    rollback: (connectionId: string) => ipcRenderer.invoke(IPC.txnRollback, connectionId)
+    status: (connectionId: string) => call(IPC.txnStatus, connectionId),
+    begin: (connectionId: string) => call(IPC.txnBegin, connectionId),
+    commit: (connectionId: string) => call(IPC.txnCommit, connectionId),
+    rollback: (connectionId: string) => call(IPC.txnRollback, connectionId)
   },
   history: {
-    list: (connectionId?: string) => ipcRenderer.invoke(IPC.historyList, connectionId),
-    remove: (id: string) => ipcRenderer.invoke(IPC.historyDelete, id),
-    clear: (connectionId?: string) => ipcRenderer.invoke(IPC.historyClear, connectionId)
+    list: (connectionId?: string) => call(IPC.historyList, connectionId),
+    remove: (id: string) => call(IPC.historyDelete, id),
+    clear: (connectionId?: string) => call(IPC.historyClear, connectionId)
   },
   saved: {
-    list: () => ipcRenderer.invoke(IPC.savedList),
+    list: () => call(IPC.savedList),
     save: (q: Pick<SavedQuery, 'name' | 'sql' | 'connectionId'>) =>
-      ipcRenderer.invoke(IPC.savedSave, q),
-    remove: (id: string) => ipcRenderer.invoke(IPC.savedDelete, id)
+      call(IPC.savedSave, q),
+    remove: (id: string) => call(IPC.savedDelete, id)
   },
   settings: {
-    get: () => ipcRenderer.invoke(IPC.settingsGet),
-    set: (patch: Partial<AppSettings>) => ipcRenderer.invoke(IPC.settingsSet, patch)
+    get: () => call(IPC.settingsGet),
+    set: (patch: Partial<AppSettings>) => call(IPC.settingsSet, patch)
   },
   dialog: {
     chooseExportFile: (defaultName: string) =>
-      ipcRenderer.invoke(IPC.dialogExportFile, defaultName)
+      call(IPC.dialogExportFile, defaultName)
   },
   window: {
     minimize: () => ipcRenderer.invoke(IPC.windowMinimize),

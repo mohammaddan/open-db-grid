@@ -17,6 +17,9 @@ import type { TransactionStatus, BeginTransactionResult } from '../models/transa
 import type { HistoryEntry, SavedQuery } from '../models/history'
 
 export { IPC } from './channels'
+
+/** What every main-process handler resolves with (unwrapped by the preload). */
+export type IpcEnvelope<T> = { ok: true; value: T } | { ok: false; error: QueryErrorInfo }
 export type { IpcChannel } from './channels'
 export type {
   DbConnection,

@@ -39,7 +39,12 @@ export function pgAvailable(): Promise<boolean> {
       await c.connect()
       await c.end()
       return true
-    } catch {
+    } catch (err) {
+      // CI sets REQUIRE_PG so a broken database service fails the run
+      // instead of silently skipping every integration test
+      if (process.env.REQUIRE_PG) {
+        throw new Error(`REQUIRE_PG is set but PostgreSQL is unreachable at ${PG.host}:${PG.port}: ${String(err)}`)
+      }
       return false
     }
   })()

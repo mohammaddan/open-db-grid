@@ -1,0 +1,45 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_call:
+
+jobs:
+  test:
+    name: Typecheck, unit + integration tests
+    runs-on: ubuntu-latest
+
+    services:
+      postgres:
+        image: postgres:16-alpine
+        env:
+          POSTGRES_USER: dbforge
+          POSTGRES_PASSWORD: dbforge
+          POSTGRES_DB: dbforge_test
+        ports:
+          - 54329:5432
+        options: >-
+          --health-cmd "pg_isready -U dbforge -d dbforge_test"
+          --health-interval 2s
+          --health-timeout 2s
+          --health-retries 30
+
+    env:
+      DB_CLIENT_TEST_PG_URL: postgresql://dbforge:dbforge@127.0.0.1:54329/dbforge_test
+      # an unreachable database must fail the run, not skip the suites
+      REQUIRE_PG: '1'
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: 'npm'
+
+      - run: npm ci
+      - run: npm run typecheck
+      - run: npm run test:unit
+      - run: npm run test:integration
