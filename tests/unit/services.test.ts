@@ -74,7 +74,7 @@ let credentials: FakeCredentials
 let connections: ConnectionService
 
 beforeEach(async () => {
-  const dir = await mkdtemp(join(tmpdir(), 'dbforge-svc-'))
+  const dir = await mkdtemp(join(tmpdir(), 'odg-svc-'))
   store = new JsonStore<AppData>(join(dir, 'app.json'), defaultAppData)
   await store.load()
   credentials = new FakeCredentials()

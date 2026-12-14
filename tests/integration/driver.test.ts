@@ -1,6 +1,6 @@
 // Integration: real PostgreSQL through the driver registry.
 // Connectivity, cursor paging, DML counts, structured errors, cancellation.
-// Requires a reachable PostgreSQL — `npm run db:up` or DB_CLIENT_TEST_PG_URL.
+// Requires a reachable PostgreSQL — `npm run db:up` or ODG_TEST_PG_URL.
 
 import { describe, expect, it, beforeAll, afterAll } from 'vitest'
 import { pgAvailable, seedDatabase, connectSession } from './helpers'
@@ -28,10 +28,10 @@ describe.skipIf(!hasPg)('PostgreSQL connectivity', () => {
 
   it('reports failed authentication without echoing the password', async () => {
     const { driverRegistry } = await import('@main/database/driverRegistry')
-    const { makeConnection } = await import('./helpers')
+    const { makeConnection, PG } = await import('./helpers')
     const base = makeConnection()
     const result = await driverRegistry.forEngine('postgresql').test({
-      connection: { ...base, config: { ...base.config, username: 'dbforge' } },
+      connection: { ...base, config: { ...base.config, username: PG.user } },
       secretProvider: async () => 'definitely-wrong-password'
     })
     expect(result.ok).toBe(false)

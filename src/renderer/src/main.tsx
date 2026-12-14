@@ -1,3 +1,5 @@
+// first: moves storage saved under the old app name before any store reads it
+import './lib/storageKeys'
 import React from 'react'
 import ReactDOM from 'react-dom/client'
 import { App } from './App'

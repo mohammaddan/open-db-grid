@@ -16,6 +16,7 @@ import { TableStructureView } from './TableStructureView'
 import { FilterBar } from './FilterBar'
 import { colorOf } from '@shared/models/connection'
 import { useSettingsStore } from '@renderer/state/settings'
+import { PANEL_IDS } from '@renderer/lib/storageKeys'
 
 export function EditorArea(): JSX.Element {
   const allTabs = useEditorStore((s) => s.tabs)
@@ -441,7 +442,7 @@ function TabPane({ tab }: { tab: EditorTab }): JSX.Element {
           </div>
         </div>
       ) : (
-        <PanelGroup direction="vertical" autoSaveId="dbforge-editor-split">
+        <PanelGroup direction="vertical" autoSaveId={PANEL_IDS.editorSplit}>
           <Panel defaultSize={45} minSize={20}>
             <div className="pane-editor">
               <SqlEditor

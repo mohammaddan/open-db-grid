@@ -17,7 +17,7 @@ app.whenReady().then(async () => {
     }
   })
   win.webContents.on('console-message', (_e, _level, msg) => {
-    if (/Uncaught|dbforge:toast/.test(msg)) console.log('RENDERER_LOG', msg)
+    if (/Uncaught|odg:toast/.test(msg)) console.log('RENDERER_LOG', msg)
   })
   win.webContents.on('did-fail-load', (_e, code, desc) => {
     console.log('RENDERER_FAIL', code, desc)

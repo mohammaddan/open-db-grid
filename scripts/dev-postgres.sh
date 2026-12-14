@@ -1,18 +1,22 @@
 #!/usr/bin/env bash
-# Spins up a disposable PostgreSQL 16 for DBForge integration tests.
+# Spins up a disposable PostgreSQL 16 for OpenDBGrid integration tests.
 #   scripts/dev-postgres.sh up      # start + wait until ready
 #   scripts/dev-postgres.sh down    # stop + remove (data lives in a volume)
 #   scripts/dev-postgres.sh status  # report readiness
 #
 # The integration tests connect to:
-#   postgresql://dbforge:dbforge@127.0.0.1:54329/dbforge_test
-# Override with DB_CLIENT_TEST_PG_URL when running the suite manually.
+#   postgresql://odg:odg@127.0.0.1:54329/odg_test
+# Override with ODG_TEST_PG_URL when running the suite manually.
 
 set -euo pipefail
 
-CONTAINER=dbforge-pg-test
+CONTAINER=odg-pg-test
+# container name used before the rename; it holds the same port
+LEGACY_CONTAINER=dbforge-pg-test
 PORT=54329
-URL="postgresql://dbforge:dbforge@127.0.0.1:${PORT}/dbforge_test"
+DB_USER=odg
+DB_NAME=odg_test
+URL="postgresql://${DB_USER}:${DB_USER}@127.0.0.1:${PORT}/${DB_NAME}"
 
 wait_ready() {
   echo "Waiting for PostgreSQL to accept connections…"
@@ -20,7 +24,7 @@ wait_ready() {
   # restarts, so verify with a real query until it succeeds repeatedly.
   local ok=0
   for _ in $(seq 1 120); do
-    if docker exec "$CONTAINER" psql -U dbforge -d postgres -tc "SELECT 1" >/dev/null 2>&1; then
+    if docker exec "$CONTAINER" psql -U "$DB_USER" -d postgres -tc "SELECT 1" >/dev/null 2>&1; then
       ok=$((ok + 1))
       [ "$ok" -ge 3 ] && { echo "PostgreSQL is ready: $URL"; return 0; }
     else
@@ -34,9 +38,9 @@ wait_ready() {
 
 ensure_test_db() {
   # CREATE DATABASE is idempotent-ish: ignore "already exists" (42P04)
-  docker exec "$CONTAINER" psql -U dbforge -d postgres -tc \
-    "SELECT 1 FROM pg_database WHERE datname = 'dbforge_test'" | grep -q 1 ||
-    docker exec "$CONTAINER" psql -U dbforge -d postgres -c "CREATE DATABASE dbforge_test" >/dev/null
+  docker exec "$CONTAINER" psql -U "$DB_USER" -d postgres -tc \
+    "SELECT 1 FROM pg_database WHERE datname = '${DB_NAME}'" | grep -q 1 ||
+    docker exec "$CONTAINER" psql -U "$DB_USER" -d postgres -c "CREATE DATABASE ${DB_NAME}" >/dev/null
 }
 
 case "${1:-up}" in
@@ -44,11 +48,15 @@ case "${1:-up}" in
     if docker ps --format '{{.Names}}' | grep -q "^${CONTAINER}$"; then
       echo "$CONTAINER already running"
     else
+      if docker ps --format '{{.Names}}' | grep -q "^${LEGACY_CONTAINER}$"; then
+        echo "Stopping $LEGACY_CONTAINER (old name) to free port ${PORT}; remove it with: docker rm $LEGACY_CONTAINER"
+        docker stop "$LEGACY_CONTAINER" >/dev/null
+      fi
       docker rm -f "$CONTAINER" >/dev/null 2>&1 || true
       docker run -d --name "$CONTAINER" \
-        -e POSTGRES_USER=dbforge \
-        -e POSTGRES_PASSWORD=dbforge \
-        -e POSTGRES_DB=dbforge_test \
+        -e POSTGRES_USER="$DB_USER" \
+        -e POSTGRES_PASSWORD="$DB_USER" \
+        -e POSTGRES_DB="$DB_NAME" \
         -p "127.0.0.1:${PORT}:5432" \
         postgres:16-alpine >/dev/null
     fi
@@ -61,7 +69,7 @@ case "${1:-up}" in
     ;;
   status)
     if docker ps --format '{{.Names}}' | grep -q "^${CONTAINER}$" \
-       && docker exec "$CONTAINER" pg_isready -U dbforge -d dbforge_test >/dev/null 2>&1; then
+       && docker exec "$CONTAINER" pg_isready -U "$DB_USER" -d "$DB_NAME" >/dev/null 2>&1; then
       echo "ready: $URL"
     else
       echo "not running"

@@ -105,7 +105,7 @@ describe.skipIf(!hasPg)('Export', () => {
       pageSize: 100,
       sessionKey: 'export-csv'
     })
-    const file = join(await mkdtemp(join(tmpdir(), 'dbforge-export-')), 'users.csv')
+    const file = join(await mkdtemp(join(tmpdir(), 'odg-export-')), 'users.csv')
     const res = await session.exportResult({
       connectionId: session.connectionId,
       sessionId: result.sessionId!,
@@ -127,7 +127,7 @@ describe.skipIf(!hasPg)('Export', () => {
       pageSize: 500,
       sessionKey: 'export-json'
     })
-    const file = join(await mkdtemp(join(tmpdir(), 'dbforge-export-')), 'users.json')
+    const file = join(await mkdtemp(join(tmpdir(), 'odg-export-')), 'users.json')
     const res = await session.exportResult({
       connectionId: session.connectionId,
       sessionId: result.sessionId!,

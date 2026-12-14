@@ -136,7 +136,7 @@ let txns: TransactionService
 let connId: string
 
 beforeEach(async () => {
-  const dir = await mkdtemp(join(tmpdir(), 'dbforge-auto-'))
+  const dir = await mkdtemp(join(tmpdir(), 'odg-auto-'))
   store = new JsonStore<AppData>(join(dir, 'app.json'), defaultAppData)
   await store.load()
   credentials = new FakeCredentials()

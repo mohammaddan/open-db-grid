@@ -22,6 +22,7 @@ import { locateError } from '@shared/sql/errorLocation'
 import { buildBrowseSql, type FilterCondition } from '@shared/sql/filters'
 import { useUiStore } from './ui'
 import { defaultPageSize, useSettingsStore } from './settings'
+import { STORAGE_KEYS } from '@renderer/lib/storageKeys'
 import { useConnectionsStore } from './connections'
 import { extractApiError } from '@renderer/lib/api'
 
@@ -183,7 +184,7 @@ interface PersistedTab {
   appliedFilters?: FilterCondition[]
 }
 
-const STORAGE_KEY = 'dbforge_editor_sessions_v1'
+const STORAGE_KEY = STORAGE_KEYS.editorSessions
 
 function loadPersistedState(): {
   tabs: EditorTab[]

@@ -19,6 +19,7 @@ import { useSettingsStore } from './state/settings'
 import { useUpdatesStore } from './state/updates'
 import { useEditorStore } from './state/editor'
 import { setupShortcuts } from './lib/shortcuts'
+import { PANEL_IDS } from './lib/storageKeys'
 
 export function App(): JSX.Element {
   const initConnections = useConnectionsStore((s) => s.init)
@@ -48,9 +49,9 @@ export function App(): JSX.Element {
       <TitleBar />
       <TopToolbar />
       <div className="app-main">
-        <PanelGroup direction="horizontal" autoSaveId="dbforge-main">
+        <PanelGroup direction="horizontal" autoSaveId={PANEL_IDS.main}>
           <Panel defaultSize={26} minSize={16} maxSize={40}>
-            <PanelGroup direction="vertical" autoSaveId="dbforge-left">
+            <PanelGroup direction="vertical" autoSaveId={PANEL_IDS.left}>
               <Panel defaultSize={50} minSize={25}>
                 <ConnectionSidebar />
               </Panel>

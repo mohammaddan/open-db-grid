@@ -5,20 +5,20 @@
 services:
   postgres:
     image: postgres:16-alpine
-    container_name: dbforge-pg-test
+    container_name: odg-pg-test
     environment:
-      POSTGRES_USER: dbforge
-      POSTGRES_PASSWORD: dbforge
-      POSTGRES_DB: dbforge_test
+      POSTGRES_USER: odg
+      POSTGRES_PASSWORD: odg
+      POSTGRES_DB: odg_test
     ports:
       - '127.0.0.1:54329:5432'
     volumes:
-      - dbforge_pg_test:/var/lib/postgresql/data
+      - odg_pg_test:/var/lib/postgresql/data
     healthcheck:
-      test: ['CMD-SHELL', 'pg_isready -U dbforge -d dbforge_test']
+      test: ['CMD-SHELL', 'pg_isready -U odg -d odg_test']
       interval: 2s
       timeout: 2s
       retries: 30
 
 volumes:
-  dbforge_pg_test:
+  odg_pg_test:

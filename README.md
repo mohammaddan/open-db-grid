@@ -194,7 +194,7 @@ npm run test:integration             # 37 tests against the real server
 npm run db:down
 
 npm test                             # everything (integration auto-skips if no DB,
-                                     #   override with DB_CLIENT_TEST_PG_URL)
+                                     #   override with ODG_TEST_PG_URL)
 ```
 
 Integration coverage: connect/test, cursor paging (10k rows), cancellation, read-only enforcement

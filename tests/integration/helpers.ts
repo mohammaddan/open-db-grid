@@ -7,8 +7,10 @@ import { driverRegistry } from '@main/database/driverRegistry'
 import type { DriverSession } from '@main/database/DatabaseDriver'
 
 export const PG_URL =
+  process.env.ODG_TEST_PG_URL ??
+  // older name, still honoured
   process.env.DB_CLIENT_TEST_PG_URL ??
-  'postgresql://dbforge:dbforge@127.0.0.1:54329/dbforge_test'
+  'postgresql://odg:odg@127.0.0.1:54329/odg_test'
 
 function parseUrl(url: string): {
   host: string

@@ -1,4 +1,5 @@
 import { create } from 'zustand'
+import { STORAGE_KEYS } from '@renderer/lib/storageKeys'
 import type {
   DbConnection,
   ConnectionGroup,
@@ -61,7 +62,7 @@ export const useConnectionsStore = create<ConnectionsState>((set, get) => ({
         window.api.groups.list(),
         window.api.connections.listOpen()
       ])
-      const savedSelectedId = localStorage.getItem('dbforge_last_selected_connection')
+      const savedSelectedId = localStorage.getItem(STORAGE_KEYS.lastSelectedConnection)
       const initialSelectedId =
         savedSelectedId && connections.some((c) => c.id === savedSelectedId)
           ? savedSelectedId
@@ -115,7 +116,7 @@ export const useConnectionsStore = create<ConnectionsState>((set, get) => ({
   async removeConnection(id) {
     await window.api.connections.remove(id)
     if (get().selectedId === id) {
-      localStorage.removeItem('dbforge_last_selected_connection')
+      localStorage.removeItem(STORAGE_KEYS.lastSelectedConnection)
     }
     set((s) => ({
       connections: s.connections.filter((c) => c.id !== id),
@@ -197,9 +198,9 @@ export const useConnectionsStore = create<ConnectionsState>((set, get) => ({
 
   select(id) {
     if (id) {
-      localStorage.setItem('dbforge_last_selected_connection', id)
+      localStorage.setItem(STORAGE_KEYS.lastSelectedConnection, id)
     } else {
-      localStorage.removeItem('dbforge_last_selected_connection')
+      localStorage.removeItem(STORAGE_KEYS.lastSelectedConnection)
     }
     set({ selectedId: id })
   },

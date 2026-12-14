@@ -5,7 +5,7 @@ import { join } from 'node:path'
 import { JsonStore } from '@main/persistence/Store'
 
 async function tempStore<T extends object>(defaults: () => T): Promise<{ store: JsonStore<T>; dir: string; file: string }> {
-  const dir = await mkdtemp(join(tmpdir(), 'dbforge-store-'))
+  const dir = await mkdtemp(join(tmpdir(), 'odg-store-'))
   const file = join(dir, 'app-store.json')
   return { store: new JsonStore<T>(file, defaults), dir, file }
 }

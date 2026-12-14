@@ -1,7 +1,7 @@
 // Integration: lazy metadata explorer against real PostgreSQL catalogs.
 
 import { describe, expect, it, beforeAll, afterAll } from 'vitest'
-import { pgAvailable, seedDatabase, connectSession } from './helpers'
+import { pgAvailable, seedDatabase, connectSession, PG } from './helpers'
 import type { DriverSession } from '@main/database/DatabaseDriver'
 
 const hasPg = await pgAvailable()
@@ -25,7 +25,7 @@ describe.skipIf(!hasPg)('Explorer tree', () => {
 
   it('lists databases including the test database', async () => {
     const dbs = await session.explore({ kind: 'databases' })
-    expect(dbs.map((d) => d.name)).toContain('dbforge_test')
+    expect(dbs.map((d) => d.name)).toContain(PG.database)
   })
 
   it('lists user schemas including public', async () => {
