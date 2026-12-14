@@ -30,6 +30,8 @@ export interface QueryPage {
   fetched: number
   /** total number of rows matching the query, if determined */
   totalRows?: number
+  /** totalRows is the planner's estimate, not an exact count */
+  totalRowsEstimated?: boolean
 }
 
 export interface ExecuteRequest {
@@ -87,6 +89,8 @@ export interface ExecuteResult {
   rowsAffected?: number
   /** Total number of rows matching the query, if determined */
   totalRows?: number
+  /** totalRows is the planner's estimate, not an exact count */
+  totalRowsEstimated?: boolean
   /** DDL / utility informational result */
   message?: string
   /** scripts: 0-based index of the statement whose rows are shown */

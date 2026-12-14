@@ -88,6 +88,11 @@ const MAX_PAGE_SIZE = 5000
 const METADATA_TTL_MS = 60_000
 /** a cursor unused for this long is closed (it pins a server snapshot) */
 const CURSOR_IDLE_TTL_MS = 120_000
+/** above this many (estimated) rows a table browse shows the estimate instead of count(*) */
+const EXACT_COUNT_LIMIT = 200_000
+const BROWSE_COUNT_TIMEOUT_MS = 2_000
+/** paging a table reuses its row count this long */
+const BROWSE_COUNT_TTL_MS = 30_000
 const CURSOR_SWEEP_INTERVAL_MS = 30_000
 
 export class PostgresDriverSession implements DriverSession {
@@ -108,6 +113,8 @@ export class PostgresDriverSession implements DriverSession {
   private txnStartedAt: number | null = null
   private metadataCache = new Map<string, { nodes: ExplorerNode[]; ts: number }>()
   private sweeper?: NodeJS.Timeout
+  /** row counts of recent table browses, keyed by their SQL (see browseRowCount) */
+  private browseCounts = new Map<string, { total?: number; estimated: boolean; at: number }>()
 
   constructor(
     private readonly conn: DbConnection,
@@ -245,6 +252,7 @@ export class PostgresDriverSession implements DriverSession {
     this.inFlight.set(runKey, { client, pid })
     try {
       const res = await client.query(sql)
+      this.browseCounts.clear() // DML/DDL may change table row counts
       const base: ExecuteResult = {
         kind: mapResultKind(kind),
         sql,
@@ -597,23 +605,78 @@ export class PostgresDriverSession implements DriverSession {
     }
   }
 
-  private async countQueryRows(sql: string): Promise<number | undefined> {
+  /** exact row count of a query, or undefined when it takes longer than `timeoutMs` */
+  private async countQueryRows(sql: string, timeoutMs = 3000): Promise<number | undefined> {
     try {
       const cleanSql = sql.trim().replace(/;+\s*$/, '')
       const countSql = `SELECT count(*)::text AS total FROM (${cleanSql}) AS _total_count_sub`
       const client = await this.pool.connect()
       try {
-        await client.query('SET statement_timeout = 3000')
+        // SET LOCAL: the timeout ends with this transaction instead of
+        // overwriting the connection's own statement_timeout
+        await client.query('BEGIN READ ONLY')
+        await client.query(`SET LOCAL statement_timeout = ${Math.max(1, Math.round(timeoutMs))}`)
         const res = await client.query(countSql)
         const total = Number(res.rows[0]?.total)
         return Number.isFinite(total) ? total : undefined
       } finally {
-        await client.query('SET statement_timeout = 0').catch(() => {})
+        await client.query('ROLLBACK').catch(() => {})
         client.release()
       }
     } catch {
       return undefined
     }
+  }
+
+  /** planner statistics: cheap, approximate; undefined when never analyzed */
+  private async estimateTableRows(schema: string, table: string): Promise<number | undefined> {
+    const client = await this.pool.connect()
+    try {
+      const res = await client.query<{ n: string | null }>(
+        `SELECT CASE WHEN c.reltuples < 0 THEN NULL ELSE c.reltuples::bigint::text END AS n
+           FROM pg_class c JOIN pg_namespace ns ON ns.oid = c.relnamespace
+          WHERE ns.nspname = $1 AND c.relname = $2`,
+        [schema, table]
+      )
+      const n = res.rows[0]?.n
+      return n === null || n === undefined ? undefined : Number(n)
+    } catch {
+      return undefined
+    } finally {
+      client.release()
+    }
+  }
+
+  /**
+   * Total rows of a table browse. Large unfiltered tables use the planner
+   * estimate (an exact count(*) scans the whole table on every open); paging
+   * reuses the count from the first page for a short while.
+   */
+  private async browseRowCount(
+    schema: string,
+    table: string,
+    baseSql: string,
+    filtered: boolean,
+    reuse: boolean
+  ): Promise<{ total?: number; estimated: boolean }> {
+    const cached = this.browseCounts.get(baseSql)
+    if (reuse && cached && Date.now() - cached.at < BROWSE_COUNT_TTL_MS) {
+      return { total: cached.total, estimated: cached.estimated }
+    }
+    let result: { total?: number; estimated: boolean }
+    const estimate = filtered ? undefined : await this.estimateTableRows(schema, table)
+    if (estimate !== undefined && estimate >= EXACT_COUNT_LIMIT) {
+      result = { total: estimate, estimated: true }
+    } else {
+      const exact = await this.countQueryRows(baseSql, BROWSE_COUNT_TIMEOUT_MS)
+      result =
+        exact !== undefined
+          ? { total: exact, estimated: false }
+          : { total: estimate, estimated: estimate !== undefined }
+    }
+    if (this.browseCounts.size > 200) this.browseCounts.clear()
+    this.browseCounts.set(baseSql, { ...result, at: Date.now() })
+    return result
   }
 // -------------------------------------------------------------------------
   // Transactions
@@ -779,6 +842,7 @@ export class PostgresDriverSession implements DriverSession {
         currentRowKey = undefined
 
         await client.query(inUserTxn ? 'RELEASE SAVEPOINT odg_save_changes' : 'COMMIT')
+        this.browseCounts.clear() // rows were added or removed
       } catch (err) {
         if (inUserTxn) {
           await client.query('ROLLBACK TO SAVEPOINT odg_save_changes').catch(() => undefined)
@@ -947,23 +1011,75 @@ async tableColumns(schema: string, table: string): Promise<TableColumnMeta[]> {
     const page = Math.max(1, pageNumber ?? 1)
     const offset = (page - 1) * size
     const table = target.table ?? (target as unknown as { name?: string }).name ?? ''
+    const startedAt = Date.now()
     const baseSql = buildBrowseSql(target.schema, table, filters)
     const sql = `${baseSql}\nLIMIT ${size} OFFSET ${offset}`
-    const result = await this.execute(sql, { pageSize: size })
-    result.totalRows = await this.countQueryRows(baseSql)
-    result.foreignKeys = await this.foreignKeys(target.schema, table)
-    if (result.page) {
-      result.page.rows = result.page.rows.map((r, i) => ({
-        ...r,
-        __rowId: offset + i + 1
-      }))
-      result.page.totalRows = result.totalRows
-      result.page.hasMore =
-        result.totalRows !== undefined
-          ? offset + result.page.rows.length < result.totalRows
-          : result.page.hasMore
+    const filtered = (filters ?? []).some((f) => f.enabled)
+    const sessionId = randomUUID()
+
+    // A page is already bounded by LIMIT: run it and give the connection back.
+    // (Through a cursor it stayed pinned until the idle sweep, and a handful
+    // of open table tabs starved the pool.)
+    const loadPage = async (): Promise<import('pg').QueryResult> => {
+      const client = this.txnClient ?? (await this.pool.connect())
+      const pid = await this.backendPid(client)
+      this.inFlight.set(sessionId, { client, pid })
+      try {
+        return await client.query(sql)
+      } catch (err) {
+        throw toQueryErrorInfo(err)
+      } finally {
+        this.inFlight.delete(sessionId)
+        if (!this.txnClient) client.release()
+      }
     }
-    return result
+    const count = (): Promise<{ total?: number; estimated: boolean }> =>
+      this.browseRowCount(target.schema, table, baseSql, filtered, page > 1)
+    const fks = (): Promise<ForeignKeyRef[]> => this.foreignKeys(target.schema, table)
+
+    let res: import('pg').QueryResult
+    let counted: { total?: number; estimated: boolean }
+    let foreignKeys: ForeignKeyRef[]
+    if (this.txnClient) {
+      // one shared transaction connection: one query at a time
+      res = await loadPage()
+      counted = await count()
+      foreignKeys = await fks()
+    } else {
+      ;[res, counted, foreignKeys] = await Promise.all([loadPage(), count(), fks()])
+    }
+
+    const columns = this.columnsFromRes(res)
+    const rows: ResultRow[] = res.rows.map((r, i) => ({
+      ...(r as Record<string, unknown>),
+      __rowId: offset + i + 1
+    }))
+    const totalRows = counted.total
+    const hasMore =
+      totalRows !== undefined && !counted.estimated
+        ? offset + rows.length < totalRows
+        : rows.length === size
+    // keep the page's SQL so the result can still be exported
+    this.closedSessions.set(sessionId, { sql, columns })
+    return {
+      kind: 'SELECT',
+      sql,
+      durationMs: Date.now() - startedAt,
+      sessionId,
+      columns,
+      page: {
+        columns,
+        rows,
+        hasMore,
+        fetched: rows.length,
+        totalRows,
+        totalRowsEstimated: counted.estimated || undefined
+      },
+      totalRows,
+      totalRowsEstimated: counted.estimated || undefined,
+      rowsAffected: 0,
+      foreignKeys
+    }
   }
 
   // -------------------------------------------------------------------------

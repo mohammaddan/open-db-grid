@@ -329,14 +329,15 @@ export const useEditorStore = create<EditorState>((set, get) => ({
         pageNum,
         tab.appliedFilters
       )
-      const plan = await fetchPlan(tab.connectionId, tab.sql, result).catch(() => null)
+      // rows show at once; the old plan stays usable while a reload refreshes it
       set((s) => ({
         tabs: s.tabs.map((t) =>
           t.id === tabId
-            ? { ...t, running: false, result, plan, ...NO_PENDING, hasMore: result.page?.hasMore ?? false }
+            ? { ...t, running: false, result, ...NO_PENDING, hasMore: result.page?.hasMore ?? false }
             : t
         )
       }))
+      loadPlanInBackground(tabId, tab.connectionId, tab.sql, result)
     } catch (err) {
       // positions here aren't relative to the editor text
       const info = { ...extractApiError(err), position: undefined }
@@ -504,14 +505,13 @@ export const useEditorStore = create<EditorState>((set, get) => ({
     }))
     try {
       const result = await window.api.explorer.browse(connectionId, target, 500, 1, filters)
-      const plan = await fetchPlan(connectionId, tab.sql, result)
+      // show the rows now; editing switches on when the plan arrives
       set((s) => ({
         tabs: s.tabs.map((t) =>
-          t.id === id
-            ? { ...t, running: false, result, plan, hasMore: result.page?.hasMore ?? false }
-            : t
+          t.id === id ? { ...t, running: false, result, hasMore: result.page?.hasMore ?? false } : t
         )
       }))
+      loadPlanInBackground(id, connectionId, tab.sql, result)
     } catch (err) {
       // positions here aren't relative to the editor text
       const info = { ...extractApiError(err), position: undefined }
@@ -593,7 +593,7 @@ export const useEditorStore = create<EditorState>((set, get) => ({
           pageNum,
           tab.appliedFilters
         )
-        const plan = await fetchPlan(tab.connectionId, tab.sql, result).catch(() => null)
+        // same table on every page: the edit plan carries over
         set((s) => ({
           tabs: s.tabs.map((t) =>
             t.id === tabId
@@ -601,7 +601,6 @@ export const useEditorStore = create<EditorState>((set, get) => ({
                   ...t,
                   running: false,
                   result,
-                  plan,
                   pageNumber: pageNum,
                   pageSize: size,
                   hasMore: result.page?.hasMore ?? false
@@ -609,6 +608,7 @@ export const useEditorStore = create<EditorState>((set, get) => ({
               : t
           )
         }))
+        if (!tab.plan) loadPlanInBackground(tabId, tab.connectionId, tab.sql, result)
       } else if (tab.result?.sessionId) {
         const page = await window.api.query.page(tab.connectionId, tab.result.sessionId, size, pageNum)
         set((s) => ({
@@ -707,6 +707,7 @@ async cancelRun(tabId) {
   async loadMore(tabId) {
     const tab = get().tabs.find((t) => t.id === tabId)
     if (!tab?.connectionId || !tab.result?.sessionId || !tab.hasMore) return
+    if (tab.kind === 'browse') return // table tabs move by page, not by appending
     try {
       const page = await window.api.query.page(tab.connectionId, tab.result.sessionId, 500)
       appendPage(get, tabId, page)
@@ -1113,6 +1114,23 @@ useEditorStore.subscribe((state) => {
 })
 
 // -- helpers --------------------------------------------------------------
+
+/** fetch a result's edit plan without holding up the rows; dropped if the
+ *  tab has moved on to another result meanwhile */
+function loadPlanInBackground(
+  tabId: string,
+  connectionId: string,
+  sql: string,
+  result: ExecuteResult
+): void {
+  void fetchPlan(connectionId, sql, result)
+    .catch(() => null)
+    .then((plan) => {
+      useEditorStore.setState((s) => ({
+        tabs: s.tabs.map((t) => (t.id === tabId && t.result === result ? { ...t, plan } : t))
+      }))
+    })
+}
 
 /** merge a successful save into the tab: drop deleted rows, turn new rows
  *  into the rows the server stored, clear everything pending */

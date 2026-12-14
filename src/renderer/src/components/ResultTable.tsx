@@ -112,6 +112,9 @@ export function ResultTable(props: Props): JSX.Element {
   const pageNumber = tab.pageNumber ?? 1
   const pageSize = tab.pageSize ?? 500
   const totalRows = tab.result?.totalRows ?? page?.totalRows
+  /** large tables report the planner's estimate rather than an exact count */
+  const approx = Boolean(tab.result?.totalRowsEstimated ?? page?.totalRowsEstimated)
+  const totalText = (n: number): string => (approx ? '≈ ' : '') + n.toLocaleString()
   const totalPages = totalRows !== undefined ? Math.max(1, Math.ceil(totalRows / pageSize)) : undefined
   const hasMore = tab.hasMore || (totalPages !== undefined && pageNumber < totalPages)
   const canGoPrev = pageNumber > 1 && !tab.running
@@ -548,9 +551,9 @@ export function ResultTable(props: Props): JSX.Element {
   const duration = tab.result?.durationMs ?? 0
   const rowsText =
     totalRows !== undefined && tab.hasMore && fetched < totalRows
-      ? `${totalRows.toLocaleString()} rows (${fetched.toLocaleString()} loaded)`
+      ? `${totalText(totalRows)} rows (${fetched.toLocaleString()} loaded)`
       : totalRows !== undefined
-      ? `${totalRows.toLocaleString()} rows`
+      ? `${totalText(totalRows)} rows`
       : tab.hasMore
       ? `${fetched.toLocaleString()}+ rows`
       : `${fetched.toLocaleString()} rows`
@@ -578,7 +581,7 @@ export function ResultTable(props: Props): JSX.Element {
         </span>
         {!tab.running && <span className="result-meta">{kindLabel}</span>}
 
-        {tab.hasMore && (
+        {tab.hasMore && tab.kind !== 'browse' && (
           <button
             className="btn icon-only"
             onClick={props.onLoadMore}
@@ -587,10 +590,10 @@ export function ResultTable(props: Props): JSX.Element {
             <RefreshCw size={12} />
           </button>
         )}
-        {tab.hasMore && (
+        {tab.hasMore && tab.kind !== 'browse' && (
           <span className="result-meta muted">
             {totalRows !== undefined
-              ? `showing ${fetched.toLocaleString()} of ${totalRows.toLocaleString()}`
+              ? `showing ${fetched.toLocaleString()} of ${totalText(totalRows)}`
               : `showing ${fetched.toLocaleString()} of more`}
           </span>
         )}
@@ -790,7 +793,11 @@ export function ResultTable(props: Props): JSX.Element {
                     {Math.min((pageNumber - 1) * pageSize + 1, totalRows).toLocaleString()}–
                     {Math.min(pageNumber * pageSize, totalRows).toLocaleString()}
                   </span>{' '}
-                  of <span className="hl">{totalRows.toLocaleString()}</span> rows
+                  of{' '}
+                  <span className="hl" title={approx ? 'Estimated from table statistics' : undefined}>
+                    {totalText(totalRows)}
+                  </span>{' '}
+                  rows
                 </>
               ) : (
                 <>
@@ -846,7 +853,7 @@ export function ResultTable(props: Props): JSX.Element {
                     }}
                   />
                   <span className="page-total">
-                    of {totalPages !== undefined ? totalPages.toLocaleString() : '?'}
+                    of {totalPages !== undefined ? (approx ? '≈ ' : '') + totalPages.toLocaleString() : '?'}
                   </span>
                 </div>
 
