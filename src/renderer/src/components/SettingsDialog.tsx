@@ -2,7 +2,9 @@
 // and are saved through the settings store (validated in main as well).
 
 import { useEffect, useMemo, useState } from 'react'
-import { Check, Code2, Palette, RotateCcw, Shield, Table2, Type, X } from 'lucide-react'
+import { Check, Code2, Download, Palette, RotateCcw, Shield, Table2, Type, X } from 'lucide-react'
+import { useUpdatesStore } from '@renderer/state/updates'
+import type { UpdateState } from '@shared/models/updates'
 import { useUiStore } from '@renderer/state/ui'
 import { useSettingsStore } from '@renderer/state/settings'
 import {
@@ -14,14 +16,15 @@ import {
 } from '@shared/models/settings'
 import { formatSql } from '@shared/sql/formatter'
 
-type SectionId = 'editor' | 'results' | 'formatting' | 'safety' | 'appearance'
+type SectionId = 'editor' | 'results' | 'formatting' | 'safety' | 'appearance' | 'updates'
 
 const SECTIONS: Array<{ id: SectionId; label: string; icon: JSX.Element }> = [
   { id: 'editor', label: 'Editor', icon: <Type size={14} /> },
   { id: 'results', label: 'Results', icon: <Table2 size={14} /> },
   { id: 'formatting', label: 'Formatting', icon: <Code2 size={14} /> },
   { id: 'safety', label: 'Safety', icon: <Shield size={14} /> },
-  { id: 'appearance', label: 'Appearance', icon: <Palette size={14} /> }
+  { id: 'appearance', label: 'Appearance', icon: <Palette size={14} /> },
+  { id: 'updates', label: 'Updates', icon: <Download size={14} /> }
 ]
 
 const PREVIEW_SQL =
@@ -119,11 +122,12 @@ export function SettingsDialog(): JSX.Element | null {
     if (section === 'formatting') void patch({ formatting: d.formatting })
     if (section === 'safety') void patch({ protection: d.protection })
     if (section === 'appearance') void patch({ theme: d.theme })
+    if (section === 'updates') void patch({ updates: d.updates })
   }
   const resetAll = (): void => {
     useUiStore.getState().requestConfirm({
       title: 'Reset all settings?',
-      message: 'Editor, results, formatting, safety and theme go back to their defaults.',
+      message: 'Editor, results, formatting, safety, updates and theme go back to their defaults.',
       confirmLabel: 'Reset all',
       onConfirm: () =>
         void patch({
@@ -131,6 +135,7 @@ export function SettingsDialog(): JSX.Element | null {
           results: d.results,
           formatting: d.formatting,
           protection: d.protection,
+          updates: d.updates,
           theme: d.theme
         })
     })
@@ -315,6 +320,13 @@ export function SettingsDialog(): JSX.Element | null {
               </section>
             )}
 
+            {section === 'updates' && (
+              <UpdatesSection
+                autoCheck={settings.updates.autoCheck}
+                onAutoCheck={(autoCheck) => void patch({ updates: { autoCheck } })}
+              />
+            )}
+
             {section === 'appearance' && (
               <section>
                 <h3>Appearance</h3>
@@ -356,5 +368,89 @@ export function SettingsDialog(): JSX.Element | null {
         </div>
       </div>
     </div>
+  )
+}
+
+function statusLine(s: UpdateState): string {
+  switch (s.status) {
+    case 'disabled':
+      return 'Updates are off in development builds.'
+    case 'idle':
+      return 'Not checked yet.'
+    case 'checking':
+      return 'Checking…'
+    case 'up-to-date':
+      return 'You have the latest version.'
+    case 'available':
+      return s.error
+        ? `Version ${s.latestVersion} is available. The download failed: ${s.error}`
+        : `Version ${s.latestVersion} is available.`
+    case 'downloading':
+      return `Downloading version ${s.latestVersion}… ${s.percent ?? 0}%`
+    case 'downloaded':
+      return `Version ${s.latestVersion} is downloaded. Restart to update.`
+    case 'error':
+      return `Last check failed: ${s.error ?? 'unknown error'}`
+  }
+}
+
+function UpdatesSection(props: { autoCheck: boolean; onAutoCheck: (v: boolean) => void }): JSX.Element {
+  const state = useUpdatesStore((s) => s.state)
+  const checking = useUpdatesStore((s) => s.checking)
+  const checkNow = useUpdatesStore((s) => s.checkNow)
+  const install = useUpdatesStore((s) => s.install)
+  const openRelease = useUpdatesStore((s) => s.openRelease)
+  const disabled = !state || state.status === 'disabled'
+  const busy = checking || state?.status === 'checking' || state?.status === 'downloading'
+
+  return (
+    <section>
+      <h3>Updates</h3>
+      <div className="settings-row">
+        <span className="settings-label">Current version</span>
+        <span className="settings-value">{state?.currentVersion ?? '—'}</span>
+      </div>
+      <div className="settings-row">
+        <span className="settings-label">Installed as</span>
+        <span className="settings-value">
+          {state?.kind === 'appimage'
+            ? 'AppImage: updates download in the background and install when you restart'
+            : state?.kind === 'package'
+            ? 'System package (.deb): new versions are announced; install them from the release page'
+            : 'Development build'}
+        </span>
+      </div>
+      <div className="settings-row">
+        <span className="settings-label">Status</span>
+        <span className="settings-value">
+          {state ? statusLine(state) : '—'}
+          {state?.lastCheckedAt && (
+            <span className="settings-hint">Last checked {new Date(state.lastCheckedAt).toLocaleString()}</span>
+          )}
+        </span>
+      </div>
+      <div className="settings-actions">
+        <button type="button" className="btn" disabled={disabled || busy} onClick={() => void checkNow()}>
+          {busy ? 'Checking…' : 'Check now'}
+        </button>
+        {state?.status === 'downloaded' && (
+          <button type="button" className="btn primary" onClick={install}>
+            Restart to update
+          </button>
+        )}
+        {(state?.status === 'available' || state?.status === 'downloaded' || state?.status === 'error') && (
+          <button type="button" className="btn" onClick={openRelease}>
+            Open release page
+          </button>
+        )}
+      </div>
+      <Toggle
+        id="set-autoupdate"
+        checked={props.autoCheck}
+        label="Check for updates automatically"
+        hint="Checks this app's GitHub releases shortly after start and every 6 hours. Nothing is installed without your click."
+        onChange={props.onAutoCheck}
+      />
+    </section>
   )
 }

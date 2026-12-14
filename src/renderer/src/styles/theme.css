@@ -4831,3 +4831,41 @@ input[type="checkbox"]:checked::after {
 .settings-footer .spacer {
   flex: 1;
 }
+
+/* update notice in the status bar */
+.status-item.update-notice {
+  background: transparent;
+  border: 1px solid transparent;
+  border-radius: 3px;
+  padding: 0 6px;
+  color: var(--accent);
+  font: inherit;
+  cursor: pointer;
+}
+button.status-item.update-notice:hover {
+  border-color: var(--accent);
+}
+.status-item.update-notice.ready {
+  font-weight: 600;
+}
+.status-item.update-notice.muted {
+  color: var(--fg-muted);
+  cursor: default;
+}
+.settings-label {
+  font-size: 12.5px;
+  color: var(--fg-muted);
+}
+.settings-value {
+  font-size: 12.5px;
+  color: var(--fg);
+  line-height: 1.45;
+}
+.settings-value .settings-hint {
+  margin: 2px 0 0;
+}
+.settings-actions {
+  display: flex;
+  gap: 8px;
+  margin: 4px 0 16px 202px;
+}

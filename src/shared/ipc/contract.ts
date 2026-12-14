@@ -2,6 +2,7 @@ import type { FilterCondition } from '../sql/filters'
 import type { IpcChannel } from './channels'
 import type { DbConnection, ConnectionGroup, ConnectionSaveRequest, ConnectionTestRequest, ConnectionTestResult, OpenConnectionInfo } from '../models/connection'
 import type { AppSettings, SettingsPatch } from '../models/settings'
+import type { UpdateState } from '../models/updates'
 import type { ExecuteRequest, ExecuteResult, ExplainRequest, ExplainResult, QueryPage, QueryErrorInfo, CancelResult, ExportRequest, ExportResult, RelationForeignKey } from '../models/result'
 import type {
   ExplorerNode,
@@ -122,6 +123,16 @@ export interface RendererApi {
   settings: {
     get: () => Promise<AppSettings>
     set: (patch: SettingsPatch) => Promise<AppSettings>
+  }
+  updates: {
+    state: () => Promise<UpdateState>
+    /** manual check: runs even when automatic checks are off */
+    check: () => Promise<UpdateState>
+    /** AppImage: saves app data, installs the downloaded update and restarts */
+    install: () => Promise<{ ok: boolean; error?: string }>
+    /** opens a release page of this app's repository in the browser */
+    openRelease: (url: string) => Promise<void>
+    onChange: (callback: (state: UpdateState) => void) => () => void
   }
   dialog: {
     /** opens a save dialog; returns chosen path or null */

@@ -50,6 +50,13 @@ export const IPC = {
   settingsGet: 'settings:get',
   settingsSet: 'settings:set',
   dialogExportFile: 'dialog:export-file',
+  // updates ----------------------------------------------------------------
+  updatesState: 'updates:state',
+  updatesCheck: 'updates:check',
+  updatesInstall: 'updates:install',
+  updatesOpenRelease: 'updates:open-release',
+  /** main → renderer push of UpdateState */
+  updatesChanged: 'updates:changed',
   // window controls --------------------------------------------------------
   windowMinimize: 'window:minimize',
   windowMaximize: 'window:maximize',

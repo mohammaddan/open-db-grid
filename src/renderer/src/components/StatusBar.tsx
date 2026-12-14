@@ -4,6 +4,7 @@ import { useConnectionsStore } from '@renderer/state/connections'
 import { useEditorStore } from '@renderer/state/editor'
 import { useSettingsStore } from '@renderer/state/settings'
 import { AVAILABLE_THEMES } from '@shared/models/settings'
+import { UpdateNotice } from './UpdateNotice'
 
 function formatRows(n: number | undefined): string {
   return n === undefined ? '' : n.toLocaleString('en-US')
@@ -132,6 +133,8 @@ export function StatusBar(): JSX.Element {
           {duration} ms
         </span>
       )}
+
+      <UpdateNotice />
 
       {/* Theme Selector Popover */}
       <div className="theme-picker-container" ref={popoverRef}>

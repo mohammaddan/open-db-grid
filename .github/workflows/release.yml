@@ -1,4 +1,4 @@
-name: Release Debian Package
+name: Release Linux Packages
 
 on:
   push:
@@ -25,8 +25,8 @@ jobs:
   test:
     uses: ./.github/workflows/ci.yml
 
-  release-deb:
-    name: Build & Release DEB
+  release-linux:
+    name: Build & Release AppImage + DEB
     needs: test
     runs-on: ubuntu-latest
 
@@ -49,16 +49,29 @@ jobs:
       - name: Run Unit Tests
         run: npm run test:unit
 
-      - name: Build Debian (.deb) binary
-        run: npm run build:deb
+      # AppImage + .deb, plus latest-linux.yml the updater reads
+      - name: Build Linux packages
+        run: npm run build:linux
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
 
-      - name: Upload .deb Artifact
+      - name: Check update metadata
+        run: |
+          test -f dist/latest-linux.yml
+          cat dist/latest-linux.yml
+          # every file the updater is told about must be uploaded
+          for f in $(grep -E '^\s*(- )?url:|^path:' dist/latest-linux.yml | awk '{print $NF}' | sort -u); do
+            test -f "dist/$f" || { echo "missing dist/$f"; exit 1; }
+          done
+
+      - name: Upload Artifacts
         uses: actions/upload-artifact@v4
         with:
-          name: debian-package
-          path: dist/*.deb
+          name: linux-packages
+          path: |
+            dist/*.deb
+            dist/*.AppImage
+            dist/latest-linux.yml
           if-no-files-found: error
 
       - name: Publish GitHub Release
@@ -66,7 +79,10 @@ jobs:
         if: startsWith(github.ref, 'refs/tags/') || (github.event_name == 'workflow_dispatch' && inputs.tag_name != '')
         with:
           tag_name: ${{ inputs.tag_name || github.ref_name }}
-          files: dist/*.deb
+          files: |
+            dist/*.deb
+            dist/*.AppImage
+            dist/latest-linux.yml
           generate_release_notes: true
           draft: ${{ inputs.draft || false }}
           prerelease: false

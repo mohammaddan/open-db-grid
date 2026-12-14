@@ -16,6 +16,7 @@ import { Toasts } from './components/Toasts'
 import { SettingsDialog } from './components/SettingsDialog'
 import { useConnectionsStore } from './state/connections'
 import { useSettingsStore } from './state/settings'
+import { useUpdatesStore } from './state/updates'
 import { useEditorStore } from './state/editor'
 import { setupShortcuts } from './lib/shortcuts'
 
@@ -27,6 +28,7 @@ export function App(): JSX.Element {
     void initConnections()
     void loadSettings()
     const disposers = setupShortcuts()
+    disposers.push(useUpdatesStore.getState().init())
     return () => disposers.forEach((d) => d())
   }, [initConnections, loadSettings])
 

@@ -10,6 +10,7 @@ import type { ExecuteRequest, ExplainRequest, ExportRequest } from '@shared/mode
 import type { ExplorerChildrenRequest, BrowseTarget } from '@shared/models/explorer'
 import type { SafeEditPlan, RowChanges } from '@shared/models/explorer'
 import type { AppSettings, SettingsPatch } from '@shared/models/settings'
+import type { UpdateState } from '@shared/models/updates'
 import type { SavedQuery } from '@shared/models/history'
 
 /**
@@ -97,6 +98,19 @@ const api: RendererApi = {
   settings: {
     get: () => call(IPC.settingsGet),
     set: (patch: SettingsPatch) => call(IPC.settingsSet, patch)
+  },
+  updates: {
+    state: () => call(IPC.updatesState),
+    check: () => call(IPC.updatesCheck),
+    install: () => call(IPC.updatesInstall),
+    openRelease: (url: string) => call(IPC.updatesOpenRelease, url),
+    onChange: (callback: (state: UpdateState) => void) => {
+      const handler = (_: unknown, state: UpdateState): void => callback(state)
+      ipcRenderer.on(IPC.updatesChanged, handler)
+      return () => {
+        ipcRenderer.removeListener(IPC.updatesChanged, handler)
+      }
+    }
   },
   dialog: {
     chooseExportFile: (defaultName: string) =>

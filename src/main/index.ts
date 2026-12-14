@@ -3,6 +3,7 @@
 
 import { app, BrowserWindow, shell } from 'electron'
 import { join } from 'node:path'
+import { existsSync } from 'node:fs'
 import { JsonStore, storeFilePath } from '@main/persistence/Store'
 import { CredentialStore } from '@main/persistence/CredentialStore'
 import { defaultAppData } from '@main/services/AppData'
@@ -13,6 +14,9 @@ import { ExplorerService } from '@main/services/ExplorerService'
 import { TransactionService } from '@main/services/TransactionService'
 import { HistoryService, SavedQueriesService } from '@main/services/HistoryService'
 import { SettingsService } from '@main/services/SettingsService'
+import { UpdateService, type UpdaterLike } from '@main/services/UpdateService'
+import { IPC } from '@shared/ipc/channels'
+import type { InstallKind } from '@shared/models/updates'
 import { registerIpc, type AppServices } from '@main/ipc'
 
 let mainWindow: BrowserWindow | null = null
@@ -64,6 +68,18 @@ let credentials: CredentialStore | null = null
 let services: AppServices | null = null
 let sweepTimer: NodeJS.Timeout | null = null
 let appReady = false
+let updates: UpdateService | null = null
+/** set once the app data was saved for an update restart */
+let persistedForUpdate = false
+
+function installKind(): InstallKind {
+  if (!app.isPackaged || process.env.ODG_DISABLE_UPDATES === '1') return 'dev'
+  if (process.env.APPIMAGE) return 'appimage'
+  // .deb/.rpm builds carry this marker; electron-updater reads it too
+  if (existsSync(join(process.resourcesPath, 'package-type'))) return 'package'
+  // an unpacked folder or unknown format: the updater can't act on it
+  return 'dev'
+}
 
 async function bootstrap(): Promise<void> {
   const dataDir = app.getPath('userData')
@@ -89,7 +105,26 @@ async function bootstrap(): Promise<void> {
   const saved = new SavedQueriesService(store)
   const settings = new SettingsService(store)
 
-  services = { connections, queries, explorer, transactions, history, saved, settings }
+  updates = new UpdateService({
+    kind: installKind(),
+    currentVersion: app.getVersion(),
+    // loaded only for packaged builds
+    // eslint-disable-next-line @typescript-eslint/no-require-imports
+    createUpdater: () => require('electron-updater').autoUpdater as UpdaterLike,
+    autoCheckEnabled: () => settings.get().updates.autoCheck,
+    persist: async () => {
+      await persistOnExit()
+      persistedForUpdate = true
+    },
+    onInstallFailed: () => {
+      persistedForUpdate = false
+    },
+    onChange: (state) => {
+      for (const w of BrowserWindow.getAllWindows()) w.webContents.send(IPC.updatesChanged, state)
+    }
+  })
+
+  services = { connections, queries, explorer, transactions, history, saved, settings, updates }
   registerIpc(services)
 
   // background sweep: close cursor sessions idle > 15 min
@@ -98,6 +133,7 @@ async function bootstrap(): Promise<void> {
   }, 60_000)
 
   appReady = true
+  updates.start()
 }
 
 app.whenReady().then(async () => {
@@ -134,6 +170,9 @@ async function persistOnExit(): Promise<void> {
 app.on('before-quit', (event) => {
   // synchronous guard: allow async persist then quit
   if (sweepTimer) clearInterval(sweepTimer)
+  updates?.stop()
+  // an update restart already saved; the new version may be reading the file now
+  if (persistedForUpdate) return
   event.preventDefault()
   void persistOnExit().finally(() => {
     app.exit(0)

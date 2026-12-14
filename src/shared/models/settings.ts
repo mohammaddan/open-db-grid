@@ -203,6 +203,11 @@ export interface EditorSettings {
   allowResultEditing: boolean
 }
 
+export interface UpdateSettings {
+  /** check GitHub releases at start and every few hours */
+  autoCheck: boolean
+}
+
 export interface AppSettings {
   version: number
   theme: ThemeName
@@ -210,6 +215,7 @@ export interface AppSettings {
   protection: ProtectionSettings
   results: ResultSettings
   editor: EditorSettings
+  updates: UpdateSettings
   /** last-active connection shown in the sidebar */
   lastActiveConnectionId?: string
   /** sidebar section widths (px) */
@@ -227,6 +233,7 @@ export const DEFAULT_SETTINGS: AppSettings = {
   protection: { confirmDangerous: true, blockDestructiveDDL: false },
   results: { pageSize: 500, maxLoadedRows: 500_000, fetchMoreThreshold: 200 },
   editor: { fontSize: 13, tabSize: 4, allowResultEditing: true },
+  updates: { autoCheck: true },
   layout: { sidebarWidth: 300, explorerWidth: 280, editorResultSplit: 55 }
 }
 // ---------------------------------------------------------------------------
@@ -279,6 +286,7 @@ export function normalizeSettings(raw: unknown): AppSettings {
   const fmt = isObj(r.formatting) ? r.formatting : {}
   const pro = isObj(r.protection) ? r.protection : {}
   const lay = isObj(r.layout) ? r.layout : {}
+  const upd = isObj(r.updates) ? r.updates : {}
 
   const pageSize = int(res.pageSize, d.results.pageSize, SETTINGS_LIMITS.pageSize)
   const indent = INDENT_OPTIONS.some((o) => o.value === fmt.indent) ? (fmt.indent as string) : d.formatting.indent
@@ -306,6 +314,9 @@ export function normalizeSettings(raw: unknown): AppSettings {
       fontSize: int(ed.fontSize, d.editor.fontSize, SETTINGS_LIMITS.fontSize),
       tabSize: int(ed.tabSize, d.editor.tabSize, SETTINGS_LIMITS.tabSize),
       allowResultEditing: bool(ed.allowResultEditing, d.editor.allowResultEditing)
+    },
+    updates: {
+      autoCheck: bool(upd.autoCheck, d.updates.autoCheck)
     },
     layout: {
       sidebarWidth: int(lay.sidebarWidth, d.layout.sidebarWidth, { min: 120, max: 2000 }),

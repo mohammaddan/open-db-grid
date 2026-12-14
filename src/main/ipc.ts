@@ -2,7 +2,7 @@
 // shared contract types, calls the appropriate service, and never leaks secrets.
 
 import type { FilterCondition } from '@shared/sql/filters'
-import { ipcMain, dialog, BrowserWindow } from 'electron'
+import { app, ipcMain, dialog, BrowserWindow, shell } from 'electron'
 import { IPC } from '@shared/ipc/channels'
 import type { ConnectionSaveRequest, ConnectionTestRequest } from '@shared/models/connection'
 import type { ExecuteRequest, ExplainRequest, ExportRequest } from '@shared/models/result'
@@ -13,6 +13,8 @@ import type { ExplorerService } from './services/ExplorerService'
 import type { TransactionService } from './services/TransactionService'
 import type { HistoryService, SavedQueriesService } from './services/HistoryService'
 import type { SettingsService } from './services/SettingsService'
+import type { UpdateService } from './services/UpdateService'
+import { isReleaseUrl } from '@shared/models/updates'
 import { toQueryErrorInfo } from './database/errors'
 import type { IpcEnvelope } from '@shared/ipc/contract'
 import type { AppSettings, SettingsPatch } from '@shared/models/settings'
@@ -28,10 +30,11 @@ export interface AppServices {
   history: HistoryService
   saved: SavedQueriesService
   settings: SettingsService
+  updates: UpdateService
 }
 
 export function registerIpc(services: AppServices): void {
-  const { connections, queries, explorer, transactions, history, saved, settings } = services
+  const { connections, queries, explorer, transactions, history, saved, settings, updates } = services
 
   const handle = <TArgs extends unknown[], TResult>(
     channel: string,
@@ -51,10 +54,20 @@ export function registerIpc(services: AppServices): void {
 
   // -- app -----------------------------------------------------------------
   handle(IPC.appInfo, async () => ({
-    version: process.env.npm_package_version ?? '0.1.0',
+    version: app.getVersion(),
     platform: process.platform,
     electron: process.versions.electron ?? ''
   }))
+
+  // -- updates ---------------------------------------------------------------
+  handle(IPC.updatesState, async () => updates.getState())
+  handle(IPC.updatesCheck, async () => updates.check(true))
+  handle(IPC.updatesInstall, async () => updates.install())
+  handle(IPC.updatesOpenRelease, async (url: string) => {
+    // the renderer may only open this app's own release pages
+    if (typeof url !== 'string' || !isReleaseUrl(url)) throw new Error('Not a release page of this app.')
+    await shell.openExternal(url)
+  })
 
   // -- connections ----------------------------------------------------------
   handle(IPC.connectionsList, async () => connections.list())

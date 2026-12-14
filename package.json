@@ -5,7 +5,11 @@
   "description": "A modern, cross-platform database GUI client & data grid (PostgreSQL first).",
   "main": "./out/main/index.js",
   "author": "OpenDBGrid",
-  "homepage": "https://github.com/opendbgrid/opendbgrid",
+  "homepage": "https://github.com/mohammaddan/open-db-grid",
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/mohammaddan/open-db-grid.git"
+  },
   "desktopName": "opendbgrid",
   "license": "MIT",
   "private": true,
@@ -35,6 +39,7 @@
     "@dnd-kit/sortable": "^10.0.0",
     "@dnd-kit/utilities": "^3.2.0",
     "@lezer/highlight": "^1.2.0",
+    "electron-updater": "^6.8.11",
     "lucide-react": "^0.462.0",
     "pg": "^8.13.0",
     "react": "^19.2.0",
