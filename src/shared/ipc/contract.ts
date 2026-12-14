@@ -1,7 +1,7 @@
 import type { FilterCondition } from '../sql/filters'
 import type { IpcChannel } from './channels'
 import type { DbConnection, ConnectionGroup, ConnectionSaveRequest, ConnectionTestRequest, ConnectionTestResult, OpenConnectionInfo } from '../models/connection'
-import type { AppSettings } from '../models/settings'
+import type { AppSettings, SettingsPatch } from '../models/settings'
 import type { ExecuteRequest, ExecuteResult, ExplainRequest, ExplainResult, QueryPage, QueryErrorInfo, CancelResult, ExportRequest, ExportResult, RelationForeignKey } from '../models/result'
 import type {
   ExplorerNode,
@@ -121,7 +121,7 @@ export interface RendererApi {
   }
   settings: {
     get: () => Promise<AppSettings>
-    set: (patch: Partial<AppSettings>) => Promise<AppSettings>
+    set: (patch: SettingsPatch) => Promise<AppSettings>
   }
   dialog: {
     /** opens a save dialog; returns chosen path or null */

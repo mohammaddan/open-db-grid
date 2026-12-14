@@ -9,7 +9,7 @@ import type {
 import type { ExecuteRequest, ExplainRequest, ExportRequest } from '@shared/models/result'
 import type { ExplorerChildrenRequest, BrowseTarget } from '@shared/models/explorer'
 import type { SafeEditPlan, RowChanges } from '@shared/models/explorer'
-import type { AppSettings } from '@shared/models/settings'
+import type { AppSettings, SettingsPatch } from '@shared/models/settings'
 import type { SavedQuery } from '@shared/models/history'
 
 /**
@@ -96,7 +96,7 @@ const api: RendererApi = {
   },
   settings: {
     get: () => call(IPC.settingsGet),
-    set: (patch: Partial<AppSettings>) => call(IPC.settingsSet, patch)
+    set: (patch: SettingsPatch) => call(IPC.settingsSet, patch)
   },
   dialog: {
     chooseExportFile: (defaultName: string) =>

@@ -59,7 +59,7 @@ export function assessStatements(texts: string[], ctx: SafetyContext): SafetyVer
     if (ctx.protection.blockDestructiveDDL && (c.kind === 'DROP' || c.kind === 'TRUNCATE')) {
       return {
         action: 'block',
-        reason: `"${c.kind}" is blocked by the "block destructive DDL" protection setting.`,
+        reason: `"${c.kind}" is blocked by "Block DROP and TRUNCATE" in Settings → Safety.`,
         statement: at('blocked by settings')
       }
     }

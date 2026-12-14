@@ -1,13 +1,14 @@
 import { create } from 'zustand'
-import type { AppSettings } from '@shared/models/settings'
-import { DEFAULT_SETTINGS } from '@shared/models/settings'
-import type { ThemeName } from '@shared/models/settings'
+import { DEFAULT_SETTINGS, mergeSettings } from '@shared/models/settings'
+import type { AppSettings, SettingsPatch, ThemeName } from '@shared/models/settings'
+import { useUiStore } from './ui'
 
 interface SettingsState {
   settings: AppSettings
   loaded: boolean
   load: () => Promise<void>
-  patch: (p: Partial<AppSettings>) => Promise<void>
+  /** applied at once, then saved; a failed save rolls the change back */
+  patch: (p: SettingsPatch) => Promise<void>
   setTheme: (theme: ThemeName) => Promise<void>
 }
 
@@ -26,15 +27,31 @@ export const useSettingsStore = create<SettingsState>((set, get) => ({
   },
 
   async patch(p) {
-    const next = await window.api.settings.set(p)
-    applyTheme(next.theme)
-    set({ settings: next })
+    const before = get().settings
+    const optimistic = mergeSettings(before, p)
+    set({ settings: optimistic })
+    applyTheme(optimistic.theme)
+    try {
+      const saved = await window.api.settings.set(p)
+      set({ settings: saved })
+      applyTheme(saved.theme)
+    } catch (err) {
+      set({ settings: before })
+      applyTheme(before.theme)
+      const message = err && typeof err === 'object' && 'message' in err ? String(err.message) : String(err)
+      useUiStore.getState().pushToast('error', 'Could not save settings: ' + message)
+    }
   },
 
   async setTheme(theme) {
-    await get().patch({ theme } as Partial<AppSettings>)
+    await get().patch({ theme })
   }
 }))
+
+/** the page size new result tabs start with */
+export function defaultPageSize(): number {
+  return useSettingsStore.getState().settings.results.pageSize
+}
 
 export function applyTheme(theme: ThemeName): void {
   const norm = theme === 'dark' ? 'cyber-dark' : theme

@@ -1,4 +1,4 @@
-import { Database, Play, Square, Wand2, ListPlus, Save as SaveIcon, GitBranch, Check, X } from 'lucide-react'
+import { Database, Play, Square, Wand2, ListPlus, Save as SaveIcon, GitBranch, Check, X, Settings } from 'lucide-react'
 import { useEditorStore, currentDatabaseOf } from '@renderer/state/editor'
 import { useUiStore } from '@renderer/state/ui'
 import { useConnectionsStore } from '@renderer/state/connections'
@@ -179,6 +179,14 @@ export function TopToolbar(): JSX.Element {
           Palette <span className="kbd-badge">Ctrl+Shift+P</span>
         </button>
       )}
+      <button
+        className="btn icon-only settings-gear"
+        title="Settings (Ctrl+,)"
+        aria-label="Settings"
+        onClick={() => useUiStore.getState().openSettings()}
+      >
+        <Settings size={14} />
+      </button>
     </div>
   )
 }

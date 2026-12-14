@@ -1,17 +1,19 @@
 import type { JsonStore } from '@main/persistence/Store'
-import { DEFAULT_SETTINGS } from '@shared/models/settings'
-import type { AppSettings } from '@shared/models/settings'
+import { mergeSettings, normalizeSettings } from '@shared/models/settings'
+import type { AppSettings, SettingsPatch } from '@shared/models/settings'
 import type { AppData } from './AppData'
 
 export class SettingsService {
   constructor(private readonly store: JsonStore<AppData>) {}
 
+  /** stored settings, completed with defaults and checked */
   get(): AppSettings {
-    return { ...DEFAULT_SETTINGS, ...this.store.data.settings }
+    return normalizeSettings(this.store.data.settings)
   }
 
-  async set(patch: Partial<AppSettings>): Promise<AppSettings> {
-    this.store.data.settings = { ...this.get(), ...patch }
+  /** merges per section and validates; the stored file is always complete */
+  async set(patch: SettingsPatch): Promise<AppSettings> {
+    this.store.data.settings = mergeSettings(this.get(), patch)
     await this.store.save()
     return this.get()
   }

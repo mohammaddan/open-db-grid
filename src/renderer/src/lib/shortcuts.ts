@@ -24,6 +24,7 @@ export type ActionId =
   | 'rollback'
   | 'explain'
   | 'explainAnalyze'
+  | 'settings'
 
 export interface ShortcutKey {
   key: string
@@ -46,7 +47,8 @@ export const DEFAULT_SHORTCUTS: ShortcutMap = {
   newConnection: [{ key: 'n', ctrl: true, shift: true }],
   refreshExplorer: [{ key: 'r', ctrl: true, shift: true }],
   history: [{ key: 'h', ctrl: true, shift: true }],
-  explain: [{ key: 'e', ctrl: true, shift: true }]
+  explain: [{ key: 'e', ctrl: true, shift: true }],
+  settings: [{ key: ',', ctrl: true }]
 }
 
 // -- helpers ---------------------------------------------------------------
@@ -118,6 +120,11 @@ export const actions: Record<ActionId, { title: string; hint?: string; run: () =
       const id = activeTabId()
       if (id) closeTabSafe(id)
     }
+  },
+  settings: {
+    title: 'Open Settings',
+    hint: 'Ctrl+,',
+    run: () => useUiStore.getState().openSettings()
   },
   palette: {
     title: 'Command Palette',
@@ -243,6 +250,7 @@ export function setupShortcuts(): Array<() => void> {
       else if (ui.historyOpen) ui.closeHistory()
       else if (ui.savedOpen) ui.closeSaved()
       else if (ui.confirm) ui.dismissConfirm()
+      else if (ui.settingsOpen) ui.closeSettings()
     }
   }
   window.addEventListener('keydown', onKeyDown)

@@ -34,8 +34,9 @@ export function formatSql(request: FormatRequest): string {
 
   const options: FormatOptionsWithLanguage = {
     language: (request.dialect ?? 'postgresql') as SqlLanguage,
-    tabWidth: settings.indent.length > 0 ? settings.indent.length : 4,
-    useTabs: false,
+    // indent is spaces ('  ', '    ') or a tab character
+    useTabs: settings.indent.includes('\t'),
+    tabWidth: settings.indent.includes('\t') ? 4 : settings.indent.length > 0 ? settings.indent.length : 4,
     keywordCase: settings.keywordCase,
     linesBetweenQueries: settings.linesBetweenQueries
   }

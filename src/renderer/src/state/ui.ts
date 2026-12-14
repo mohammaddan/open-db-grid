@@ -29,6 +29,7 @@ interface UiState {
   paletteOpen: boolean
   historyOpen: boolean
   savedOpen: boolean
+  settingsOpen: boolean
   confirm: ConfirmRequest | null
   prompt: PromptRequest | null
   toasts: Toast[]
@@ -42,6 +43,8 @@ interface UiState {
   toggleHistory: () => void
   openSaved: () => void
   closeSaved: () => void
+  openSettings: () => void
+  closeSettings: () => void
   requestConfirm: (req: ConfirmRequest) => void
   dismissConfirm: () => void
   requestPrompt: (req: PromptRequest) => void
@@ -56,6 +59,7 @@ export const useUiStore = create<UiState>((set) => ({
   paletteOpen: false,
   historyOpen: false,
   savedOpen: false,
+  settingsOpen: false,
   confirm: null,
   prompt: null,
   toasts: [],
@@ -69,6 +73,8 @@ export const useUiStore = create<UiState>((set) => ({
   toggleHistory: () => set((s) => ({ historyOpen: !s.historyOpen })),
   openSaved: () => set({ savedOpen: true }),
   closeSaved: () => set({ savedOpen: false }),
+  openSettings: () => set({ settingsOpen: true, paletteOpen: false }),
+  closeSettings: () => set({ settingsOpen: false }),
   requestConfirm: (req) => set({ confirm: req }),
   dismissConfirm: () => set({ confirm: null }),
   requestPrompt: (req) => set({ prompt: req }),

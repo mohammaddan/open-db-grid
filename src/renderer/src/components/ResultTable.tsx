@@ -110,7 +110,11 @@ export function ResultTable(props: Props): JSX.Element {
   const resultColumns: QueryColumn[] = page?.columns ?? tab.result?.columns ?? []
 
   const pageNumber = tab.pageNumber ?? 1
-  const pageSize = tab.pageSize ?? 500
+  const defaultSize = settings.results.pageSize
+  const pageSize = tab.pageSize ?? defaultSize
+  /** the usual sizes plus the configured default and this tab's own */
+  const pageSizeOptions = [...new Set([50, 100, 250, 500, 1000, defaultSize, pageSize])].sort((a, b) => a - b)
+  const maxLoadedRows = settings.results.maxLoadedRows
   const totalRows = tab.result?.totalRows ?? page?.totalRows
   /** large tables report the planner's estimate rather than an exact count */
   const approx = Boolean(tab.result?.totalRowsEstimated ?? page?.totalRowsEstimated)
@@ -585,7 +589,12 @@ export function ResultTable(props: Props): JSX.Element {
           <button
             className="btn icon-only"
             onClick={props.onLoadMore}
-            title="Fetch the next page from cursor"
+            disabled={fetched >= maxLoadedRows}
+            title={
+              fetched >= maxLoadedRows
+                ? `Row limit reached (${maxLoadedRows.toLocaleString()}, set in Settings → Results). Export to get every row.`
+                : 'Fetch the next page from cursor'
+            }
           >
             <RefreshCw size={12} />
           </button>
@@ -908,11 +917,11 @@ export function ResultTable(props: Props): JSX.Element {
                 onChange={(e) => handleSizeChange(Number(e.target.value))}
                 title="Rows per page"
               >
-                <option value={50}>50 / page</option>
-                <option value={100}>100 / page</option>
-                <option value={250}>250 / page</option>
-                <option value={500}>500 / page</option>
-                <option value={1000}>1,000 / page</option>
+                {pageSizeOptions.map((n) => (
+                  <option key={n} value={n}>
+                    {n.toLocaleString()} / page
+                  </option>
+                ))}
               </select>
 
               {tab.running && <Loader2 size={12} className="spin pagination-spinner" />}
@@ -926,11 +935,11 @@ export function ResultTable(props: Props): JSX.Element {
                 onChange={(e) => handleSizeChange(Number(e.target.value))}
                 title="Rows per page"
               >
-                <option value={50}>50 / page</option>
-                <option value={100}>100 / page</option>
-                <option value={250}>250 / page</option>
-                <option value={500}>500 / page</option>
-                <option value={1000}>1,000 / page</option>
+                {pageSizeOptions.map((n) => (
+                  <option key={n} value={n}>
+                    {n.toLocaleString()} / page
+                  </option>
+                ))}
               </select>
             </div>
           )}

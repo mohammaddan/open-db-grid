@@ -15,7 +15,7 @@ import type { HistoryService, SavedQueriesService } from './services/HistoryServ
 import type { SettingsService } from './services/SettingsService'
 import { toQueryErrorInfo } from './database/errors'
 import type { IpcEnvelope } from '@shared/ipc/contract'
-import type { AppSettings } from '@shared/models/settings'
+import type { AppSettings, SettingsPatch } from '@shared/models/settings'
 import type { HistoryEntry, SavedQuery } from '@shared/models/history'
 import type { SafeEditPlan, RowChanges } from '@shared/models/explorer'
 import type { ConnectionGroup } from '@shared/models/connection'
@@ -148,7 +148,7 @@ export function registerIpc(services: AppServices): void {
 
   // -- settings ------------------------------------------------------------
   handle(IPC.settingsGet, async (): Promise<AppSettings> => settings.get())
-  handle(IPC.settingsSet, async (patch: Partial<AppSettings>): Promise<AppSettings> =>
+  handle(IPC.settingsSet, async (patch: SettingsPatch): Promise<AppSettings> =>
     settings.set(patch)
   )
 

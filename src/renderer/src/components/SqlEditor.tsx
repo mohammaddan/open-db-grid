@@ -33,6 +33,7 @@ import {
 import { sql, PostgreSQL, keywordCompletionSource } from '@codemirror/lang-sql'
 import {
   indentOnInput,
+  indentUnit,
   bracketMatching,
   foldGutter,
   foldKeymap,
@@ -50,6 +51,7 @@ interface Props {
   doc: string
   connectionId: string | null
   fontSize: number
+  tabSize: number
   readOnly: boolean
   onChange: (doc: string) => void
   onExecute: (mode: 'current' | 'selection' | 'all') => void
@@ -58,6 +60,18 @@ interface Props {
 }
 
 const langComp = new Compartment()
+const fontComp = new Compartment()
+const tabComp = new Compartment()
+
+function fontTheme(size: number): Extension {
+  // two classes so it outranks plain .cm-editor rules
+  return EditorView.theme({ '&.cm-editor': { fontSize: size + 'px' } })
+}
+
+/** Tab inserts tabSize spaces; a tab character in the text displays that wide too */
+function tabExtensions(size: number): Extension {
+  return [EditorState.tabSize.of(size), indentUnit.of(' '.repeat(size))]
+}
 
 /** Table/column completion from whatever the explorer has cached. */
 function schemaCompletions(getConnId: () => string | null) {
@@ -158,6 +172,8 @@ export function SqlEditor(props: Props): JSX.Element {
       highlightSelectionMatches(),
       syntaxHighlighting(sqlHighlight),
       langComp.of(langFor(props.connectionId)),
+      fontComp.of(fontTheme(props.fontSize)),
+      tabComp.of(tabExtensions(props.tabSize)),
       keymap.of([...closeBracketsKeymap, ...defaultKeymap, ...searchKeymap, ...historyKeymap, ...foldKeymap, ...completionKeymap, indentWithTab]),
       runKeymap,
       EditorView.lineWrapping,
@@ -165,7 +181,7 @@ export function SqlEditor(props: Props): JSX.Element {
         if (u.docChanged) onChangeRef.current(u.state.doc.toString())
       }),
       EditorView.theme({
-        '&': { fontSize: props.fontSize + 'px', height: '100%', backgroundColor: 'var(--editor-bg)', color: 'var(--fg)' },
+        '&': { height: '100%', backgroundColor: 'var(--editor-bg)', color: 'var(--fg)' },
         '.cm-scroller': { fontFamily: 'var(--font-mono)', overflow: 'auto', lineHeight: '1.55' },
         '.cm-content': { caretColor: 'var(--accent)' },
         '.cm-cursor, .cm-dropCursor': { borderLeftColor: 'var(--accent)' },
@@ -210,6 +226,15 @@ export function SqlEditor(props: Props): JSX.Element {
       effects: langComp.reconfigure(langFor(props.connectionId))
     })
   }, [props.connectionId])
+
+  // settings changes apply to open editors without losing their state
+  useEffect(() => {
+    viewRef.current?.dispatch({ effects: fontComp.reconfigure(fontTheme(props.fontSize)) })
+  }, [props.fontSize])
+
+  useEffect(() => {
+    viewRef.current?.dispatch({ effects: tabComp.reconfigure(tabExtensions(props.tabSize)) })
+  }, [props.tabSize])
 
   // scroll to PostgreSQL error position when present
   useEffect(() => {

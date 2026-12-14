@@ -229,3 +229,101 @@ export const DEFAULT_SETTINGS: AppSettings = {
   editor: { fontSize: 13, tabSize: 4, allowResultEditing: true },
   layout: { sidebarWidth: 300, explorerWidth: 280, editorResultSplit: 55 }
 }
+// ---------------------------------------------------------------------------
+// Validation: every settings write and read goes through normalizeSettings,
+// so a hand-edited file, an old version or a bad patch can't break the app.
+// ---------------------------------------------------------------------------
+
+/** a change to some settings: any section may carry only the fields that change */
+export type SettingsPatch = {
+  [K in keyof AppSettings]?: AppSettings[K] extends object ? Partial<AppSettings[K]> : AppSettings[K]
+}
+
+export const SETTINGS_LIMITS = {
+  fontSize: { min: 9, max: 28 },
+  tabSize: { min: 1, max: 8 },
+  pageSize: { min: 10, max: 5000 },
+  maxLoadedRows: { min: 1000, max: 5_000_000 },
+  linesBetweenQueries: { min: 0, max: 5 }
+} as const
+
+export const INDENT_OPTIONS: Array<{ value: string; label: string }> = [
+  { value: '  ', label: '2 spaces' },
+  { value: '    ', label: '4 spaces' },
+  { value: '\t', label: 'Tab' }
+]
+
+const KEYWORD_CASES: KeywordCase[] = ['upper', 'lower', 'preserve']
+
+const isObj = (v: unknown): v is Record<string, unknown> =>
+  typeof v === 'object' && v !== null && !Array.isArray(v)
+
+function int(v: unknown, fallback: number, lim: { min: number; max: number }): number {
+  const n = typeof v === 'number' ? v : typeof v === 'string' && v.trim() !== '' ? Number(v) : NaN
+  if (!Number.isFinite(n)) return fallback
+  return Math.min(lim.max, Math.max(lim.min, Math.round(n)))
+}
+
+const bool = (v: unknown, fallback: boolean): boolean => (typeof v === 'boolean' ? v : fallback)
+
+export function isThemeName(v: unknown): v is ThemeName {
+  return v === 'dark' || AVAILABLE_THEMES.some((t) => t.id === v)
+}
+
+/** a complete, valid AppSettings from anything (missing or bad fields take the default) */
+export function normalizeSettings(raw: unknown): AppSettings {
+  const d = DEFAULT_SETTINGS
+  const r = isObj(raw) ? raw : {}
+  const ed = isObj(r.editor) ? r.editor : {}
+  const res = isObj(r.results) ? r.results : {}
+  const fmt = isObj(r.formatting) ? r.formatting : {}
+  const pro = isObj(r.protection) ? r.protection : {}
+  const lay = isObj(r.layout) ? r.layout : {}
+
+  const pageSize = int(res.pageSize, d.results.pageSize, SETTINGS_LIMITS.pageSize)
+  const indent = INDENT_OPTIONS.some((o) => o.value === fmt.indent) ? (fmt.indent as string) : d.formatting.indent
+  const out: AppSettings = {
+    version: d.version,
+    theme: isThemeName(r.theme) ? r.theme : d.theme,
+    formatting: {
+      indent,
+      keywordCase: KEYWORD_CASES.includes(fmt.keywordCase as KeywordCase)
+        ? (fmt.keywordCase as KeywordCase)
+        : d.formatting.keywordCase,
+      linesBetweenQueries: int(fmt.linesBetweenQueries, d.formatting.linesBetweenQueries, SETTINGS_LIMITS.linesBetweenQueries)
+    },
+    protection: {
+      confirmDangerous: bool(pro.confirmDangerous, d.protection.confirmDangerous),
+      blockDestructiveDDL: bool(pro.blockDestructiveDDL, d.protection.blockDestructiveDDL)
+    },
+    results: {
+      pageSize,
+      // never below one page
+      maxLoadedRows: Math.max(pageSize, int(res.maxLoadedRows, d.results.maxLoadedRows, SETTINGS_LIMITS.maxLoadedRows)),
+      fetchMoreThreshold: int(res.fetchMoreThreshold, d.results.fetchMoreThreshold, { min: 0, max: 10_000 })
+    },
+    editor: {
+      fontSize: int(ed.fontSize, d.editor.fontSize, SETTINGS_LIMITS.fontSize),
+      tabSize: int(ed.tabSize, d.editor.tabSize, SETTINGS_LIMITS.tabSize),
+      allowResultEditing: bool(ed.allowResultEditing, d.editor.allowResultEditing)
+    },
+    layout: {
+      sidebarWidth: int(lay.sidebarWidth, d.layout.sidebarWidth, { min: 120, max: 2000 }),
+      explorerWidth: int(lay.explorerWidth, d.layout.explorerWidth, { min: 120, max: 2000 }),
+      editorResultSplit: int(lay.editorResultSplit, d.layout.editorResultSplit, { min: 5, max: 95 })
+    }
+  }
+  if (typeof r.lastActiveConnectionId === 'string') out.lastActiveConnectionId = r.lastActiveConnectionId
+  return out
+}
+
+/** apply a patch section by section: changing one field keeps its siblings */
+export function mergeSettings(current: AppSettings, patch: SettingsPatch | unknown): AppSettings {
+  if (!isObj(patch)) return normalizeSettings(current)
+  const next: Record<string, unknown> = { ...current }
+  for (const [key, value] of Object.entries(patch)) {
+    const cur = (current as unknown as Record<string, unknown>)[key]
+    next[key] = isObj(cur) && isObj(value) ? { ...cur, ...value } : value
+  }
+  return normalizeSettings(next)
+}

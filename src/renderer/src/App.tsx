@@ -13,6 +13,7 @@ import { QueryHistoryPanel } from './components/QueryHistoryPanel'
 import { SavedQueriesPanel } from './components/SavedQueriesPanel'
 import { ConnectionFormDialog } from './components/ConnectionFormDialog'
 import { Toasts } from './components/Toasts'
+import { SettingsDialog } from './components/SettingsDialog'
 import { useConnectionsStore } from './state/connections'
 import { useSettingsStore } from './state/settings'
 import { useEditorStore } from './state/editor'
@@ -68,6 +69,7 @@ export function App(): JSX.Element {
       <QueryHistoryPanel />
       <SavedQueriesPanel />
       <ConnectionFormDialog />
+      <SettingsDialog />
       <ConfirmDialog />
       <PromptDialog />
       <Toasts />

@@ -15,6 +15,7 @@ import { ResultTable } from './ResultTable'
 import { TableStructureView } from './TableStructureView'
 import { FilterBar } from './FilterBar'
 import { colorOf } from '@shared/models/connection'
+import { useSettingsStore } from '@renderer/state/settings'
 
 export function EditorArea(): JSX.Element {
   const allTabs = useEditorStore((s) => s.tabs)
@@ -351,6 +352,8 @@ function TabChip(props: {
 }
 
 function TabPane({ tab }: { tab: EditorTab }): JSX.Element {
+  const fontSize = useSettingsStore((s) => s.settings.editor.fontSize)
+  const tabSize = useSettingsStore((s) => s.settings.editor.tabSize)
   const setSql = useEditorStore((s) => s.setSql)
   const loadMore = useEditorStore((s) => s.loadMore)
   const applyEdit = useEditorStore((s) => s.applyEdit)
@@ -445,7 +448,8 @@ function TabPane({ tab }: { tab: EditorTab }): JSX.Element {
                 tabId={tab.id}
                 doc={tab.sql}
                 connectionId={tab.connectionId}
-                fontSize={13}
+                fontSize={fontSize}
+                tabSize={tabSize}
                 readOnly={false}
                 errorPosition={tab.error?.position}
                 onChange={(doc) => setSql(tab.id, doc, true)}

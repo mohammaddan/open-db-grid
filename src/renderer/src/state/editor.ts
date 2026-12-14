@@ -21,7 +21,7 @@ import { assessStatements } from '@shared/sql/safety'
 import { locateError } from '@shared/sql/errorLocation'
 import { buildBrowseSql, type FilterCondition } from '@shared/sql/filters'
 import { useUiStore } from './ui'
-import { useSettingsStore } from './settings'
+import { defaultPageSize, useSettingsStore } from './settings'
 import { useConnectionsStore } from './connections'
 import { extractApiError } from '@renderer/lib/api'
 
@@ -58,7 +58,8 @@ export interface EditorTab {
   saveErrorRow?: number
   browseTarget: BrowseTarget | null
   pageNumber: number
-  pageSize: number
+  /** unset until the tab first shows results: it then follows Settings → Results */
+  pageSize?: number
   viewMode?: 'data' | 'structure'
   /** draft filter rows edited in the browse filter bar */
   filters: FilterCondition[]
@@ -213,7 +214,7 @@ function loadPersistedState(): {
       ...NO_PENDING,
       browseTarget: t.browseTarget ?? null,
       pageNumber: t.pageNumber ?? 1,
-      pageSize: t.pageSize ?? 500,
+      pageSize: t.pageSize,
       viewMode: t.viewMode ?? 'data',
       filters: t.filters ?? [],
       appliedFilters: t.appliedFilters ?? []
@@ -316,7 +317,7 @@ export const useEditorStore = create<EditorState>((set, get) => ({
   async reloadBrowse(tabId) {
     const tab = get().tabs.find((t) => t.id === tabId)
     if (!tab || !tab.connectionId || !tab.browseTarget || tab.running) return
-    const size = tab.pageSize ?? 500
+    const size = tab.pageSize ?? defaultPageSize()
     const pageNum = tab.pageNumber ?? 1
     set((s) => ({
       tabs: s.tabs.map((t) => (t.id === tabId ? { ...t, running: true, error: null } : t))
@@ -375,7 +376,7 @@ export const useEditorStore = create<EditorState>((set, get) => ({
     if (!tab || !tab.browseTarget) return
     const sql =
       buildBrowseSql(tab.browseTarget.schema, tab.browseTarget.table, tab.appliedFilters) +
-      '\nLIMIT 500;'
+      `\nLIMIT ${tab.pageSize ?? defaultPageSize()};`
     const id = get().newQueryTab(tab.connectionId, sql)
     set((s) => ({
       tabs: s.tabs.map((t) => (t.id === id ? { ...t, title: tab.title + ' · SQL' } : t))
@@ -443,7 +444,6 @@ export const useEditorStore = create<EditorState>((set, get) => ({
       ...NO_PENDING,
       browseTarget: null,
       pageNumber: 1,
-      pageSize: 500,
       viewMode: 'data',
       filters: [],
       appliedFilters: []
@@ -492,7 +492,7 @@ export const useEditorStore = create<EditorState>((set, get) => ({
       ...NO_PENDING,
       browseTarget: target,
       pageNumber: 1,
-      pageSize: 500,
+      pageSize: defaultPageSize(),
       viewMode: 'data',
       filters: filters ?? [],
       appliedFilters: filters ?? []
@@ -504,7 +504,7 @@ export const useEditorStore = create<EditorState>((set, get) => ({
       activeTabByConnection: { ...s.activeTabByConnection, [connKey]: id }
     }))
     try {
-      const result = await window.api.explorer.browse(connectionId, target, 500, 1, filters)
+      const result = await window.api.explorer.browse(connectionId, target, defaultPageSize(), 1, filters)
       // show the rows now; editing switches on when the plan arrives
       set((s) => ({
         tabs: s.tabs.map((t) =>
@@ -555,7 +555,7 @@ export const useEditorStore = create<EditorState>((set, get) => ({
       ...NO_PENDING,
       browseTarget: target,
       pageNumber: 1,
-      pageSize: 500,
+      pageSize: defaultPageSize(),
       viewMode: 'structure',
       filters: [],
       appliedFilters: []
@@ -577,7 +577,7 @@ export const useEditorStore = create<EditorState>((set, get) => ({
   async goToPage(tabId, pageNumber, newPageSize) {
     const tab = get().tabs.find((t) => t.id === tabId)
     if (!tab || !tab.connectionId || tab.running) return
-    const size = newPageSize ?? tab.pageSize ?? 500
+    const size = newPageSize ?? tab.pageSize ?? defaultPageSize()
     const pageNum = Math.max(1, pageNumber)
     set((s) => ({
       tabs: s.tabs.map((t) =>
@@ -708,8 +708,22 @@ async cancelRun(tabId) {
     const tab = get().tabs.find((t) => t.id === tabId)
     if (!tab?.connectionId || !tab.result?.sessionId || !tab.hasMore) return
     if (tab.kind === 'browse') return // table tabs move by page, not by appending
+    const { maxLoadedRows } = useSettingsStore.getState().settings.results
+    const loaded = tab.result.page?.rows.length ?? 0
+    const room = maxLoadedRows - loaded
+    if (room <= 0) {
+      useUiStore.getState().pushToast(
+        'info',
+        `Reached the ${maxLoadedRows.toLocaleString()}-row limit set in Settings → Results. Export the result to get every row.`
+      )
+      return
+    }
     try {
-      const page = await window.api.query.page(tab.connectionId, tab.result.sessionId, 500)
+      const page = await window.api.query.page(
+        tab.connectionId,
+        tab.result.sessionId,
+        Math.min(tab.pageSize ?? defaultPageSize(), room)
+      )
       appendPage(get, tabId, page)
     } catch (err) {
       // positions here aren't relative to the editor text
@@ -1237,10 +1251,13 @@ async function runStatements(
   update({ running: true, runningKey, error: null, ...NO_PENDING, plan: null })
 
   try {
+    // the tab keeps the size it first ran with; until then it follows Settings
+    const pageSize = prevTab.pageSize ?? defaultPageSize()
+    update({ pageSize })
     const req = {
       connectionId,
       sql: statements.map((x) => x.text).join(';\n'),
-      pageSize: prevTab.pageSize ?? 500,
+      pageSize,
       sessionKey: runningKey
     }
     const result =
