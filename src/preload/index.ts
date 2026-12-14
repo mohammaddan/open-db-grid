@@ -56,6 +56,8 @@ const api: RendererApi = {
       call(IPC.queryCancel, connectionId, sessionId),
     close: (connectionId: string, sessionId: string) =>
       call(IPC.queryClose, connectionId, sessionId),
+    totalRows: (connectionId: string, sessionId: string) =>
+      call(IPC.queryTotal, connectionId, sessionId),
     exportResult: (req: ExportRequest) => call(IPC.queryExport, req),
     saveEdits: (connectionId: string, plan: SafeEditPlan, changes: RowChanges) =>
       call(IPC.querySaveEdits, connectionId, plan, changes)

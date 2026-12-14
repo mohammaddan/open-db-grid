@@ -83,6 +83,21 @@ interface CursorSession {
   totalRows?: number
 }
 
+interface ClosedSession {
+  sql: string
+  columns: QueryColumn[]
+  /** rows handed out so far: "load more" continues from here after an eviction */
+  fetched?: number
+  totalRows?: number
+}
+
+interface CountJob {
+  promise: Promise<number | undefined>
+  /** backend running the count, for cancellation */
+  pid?: number
+  cancelled: boolean
+}
+
 const DEFAULT_PAGE_SIZE = 500
 const MAX_PAGE_SIZE = 5000
 const METADATA_TTL_MS = 60_000
@@ -93,6 +108,10 @@ const EXACT_COUNT_LIMIT = 200_000
 const BROWSE_COUNT_TIMEOUT_MS = 2_000
 /** paging a table reuses its row count this long */
 const BROWSE_COUNT_TTL_MS = 30_000
+/** a query result's total is counted in the background, bounded by this */
+const QUERY_COUNT_TIMEOUT_MS = 3_000
+/** pool connections always left free of result cursors (counts, browse, explorer) */
+const CURSOR_POOL_RESERVE = 2
 const CURSOR_SWEEP_INTERVAL_MS = 30_000
 
 export class PostgresDriverSession implements DriverSession {
@@ -105,8 +124,10 @@ export class PostgresDriverSession implements DriverSession {
   private tunnel?: { host: string; port: number; close(): Promise<void> }
   private disposed = false
   private cursors = new Map<string, CursorSession>()
-  /** retains the SQL of exhausted/closed sessions so export can reopen a cursor */
-  private closedSessions = new Map<string, { sql: string; columns: QueryColumn[] }>()
+  /** retains the SQL of exhausted/closed sessions so export and paging can re-run it */
+  private closedSessions = new Map<string, ClosedSession>()
+  /** background counts of query results, by session id */
+  private countJobs = new Map<string, CountJob>()
   private inFlight = new Map<string, { client: PoolClient; pid: number }>()
   private controlClient: Client | null = null
   private txnClient: PoolClient | null = null
@@ -306,13 +327,27 @@ export class PostgresDriverSession implements DriverSession {
     }))
   }
 
+  /** the result is no longer shown: release its cursor and stop its count */
   async closeSession(sessionId: string): Promise<void> {
+    await this.cancelCount(sessionId)
+    await this.releaseCursor(sessionId)
+  }
+
+  /**
+   * Frees the cursor's connection but keeps what is needed to export or keep
+   * paging the result by re-running it (exhausted, idle or evicted cursors).
+   */
+  private async releaseCursor(sessionId: string): Promise<void> {
     const session = this.cursors.get(sessionId)
     if (!session || session.closed) return
     this.cursors.delete(sessionId)
     session.closed = true
-    // retain SQL+columns so the result can still be exported after close
-    this.closedSessions.set(sessionId, { sql: session.sql, columns: session.columns })
+    this.closedSessions.set(sessionId, {
+      sql: session.sql,
+      columns: session.columns,
+      fetched: session.fetched,
+      totalRows: session.totalRows
+    })
     // close only OUR cursor — CLOSE ALL would also kill cursors opened by
     // someone else on the shared transaction client
     await session.client.query(`CLOSE "${session.cursorName}"`).catch(() => undefined)
@@ -336,7 +371,7 @@ export class PostgresDriverSession implements DriverSession {
     for (const [id, s] of [...this.cursors]) {
       if (s.closed || now - s.lastAccessAt > maxIdleMs) {
         expired.push(id)
-        await this.closeSession(id).catch(() => undefined)
+        await this.releaseCursor(id).catch(() => undefined)
       }
     }
     return expired
@@ -476,6 +511,8 @@ export class PostgresDriverSession implements DriverSession {
     pageSize: number,
     startedAt: number
   ): Promise<QueryPage> {
+    // a new result cursor never takes the pool's last free connections
+    if (!this.txnClient) await this.evictCursors()
     const client = this.txnClient ?? (await this.pool.connect())
     const cursorName = `cur_${sessionId.replace(/-/g, '')}`
     const declare = `DECLARE "${cursorName}" SCROLL CURSOR FOR `
@@ -506,17 +543,14 @@ export class PostgresDriverSession implements DriverSession {
       }))
       session.fetched = rows.length
       const hasMore = rows.length === pageSize
+      // the first page is shown at once; a full one is counted in the background
       let totalRows: number | undefined
       if (!hasMore) {
         totalRows = rows.length
+        session.totalRows = totalRows
+        void this.releaseCursor(sessionId)
       } else {
-        totalRows = await this.countQueryRows(sql)
-      }
-      session.totalRows = totalRows
-
-      if (!hasMore) {
-        this.closedSessions.set(sessionId, { sql, columns })
-        void this.closeSession(sessionId)
+        this.startCount(sessionId, sql)
       }
       return { columns, rows, hasMore, fetched: rows.length, totalRows }
     } catch (err) {
@@ -533,8 +567,9 @@ export class PostgresDriverSession implements DriverSession {
     const n = Math.min(pageSize ?? DEFAULT_PAGE_SIZE, MAX_PAGE_SIZE)
     if (!session || session.closed) {
       const closed = this.closedSessions.get(sessionId)
-      if (closed && pageNumber !== undefined) {
-        const offset = (pageNumber - 1) * n
+      // a page number, or "load more" after the cursor was released: re-run with OFFSET
+      if (closed && (pageNumber !== undefined || closed.fetched !== undefined)) {
+        const offset = pageNumber !== undefined ? (pageNumber - 1) * n : (closed.fetched ?? 0)
         const client = this.txnClient ?? (await this.pool.connect())
         try {
           const res = await client.query(
@@ -544,11 +579,14 @@ export class PostgresDriverSession implements DriverSession {
             __rowId: offset + i + 1,
             ...(r as Record<string, unknown>)
           }))
+          const totalRows = closed.totalRows ?? this.cursors.get(sessionId)?.totalRows
+          if (pageNumber === undefined) closed.fetched = offset + rows.length
           return {
             columns: closed.columns,
             rows,
-            hasMore: rows.length === n,
-            fetched: rows.length
+            hasMore: totalRows !== undefined ? offset + rows.length < totalRows : rows.length === n,
+            fetched: pageNumber === undefined ? offset + rows.length : rows.length,
+            totalRows
           }
         } finally {
           if (!this.txnClient) client.release()
@@ -587,10 +625,7 @@ export class PostgresDriverSession implements DriverSession {
         session.totalRows !== undefined
           ? offset + rows.length < session.totalRows
           : rows.length === n
-      if (!hasMore && pageNumber === undefined) {
-        this.closedSessions.set(sessionId, { sql: session.sql, columns: session.columns })
-        void this.closeSession(sessionId)
-      }
+      if (!hasMore && pageNumber === undefined) void this.releaseCursor(sessionId)
       return {
         columns: session.columns,
         rows,
@@ -605,13 +640,89 @@ export class PostgresDriverSession implements DriverSession {
     }
   }
 
+  /** the result's total: waits for its background count (bounded by its timeout) */
+  async totalRows(sessionId: string): Promise<number | undefined> {
+    const job = this.countJobs.get(sessionId)
+    if (job) return job.promise
+    return this.cursors.get(sessionId)?.totalRows ?? this.closedSessions.get(sessionId)?.totalRows
+  }
+
+  private startCount(sessionId: string, sql: string): void {
+    if (this.countJobs.has(sessionId)) return
+    const job: CountJob = { cancelled: false, promise: Promise.resolve(undefined) }
+    job.promise = (async () => {
+      // never queue behind busy cursors for a number nobody is waiting on
+      if (!this.poolHasFreeConnection()) return undefined
+      const total = await this.countQueryRows(sql, QUERY_COUNT_TIMEOUT_MS, (pid) => {
+        job.pid = pid
+      })
+      if (job.cancelled) return undefined
+      const open = this.cursors.get(sessionId)
+      if (open) open.totalRows = total
+      const closed = this.closedSessions.get(sessionId)
+      if (closed) closed.totalRows = total
+      return total
+    })()
+      .catch(() => undefined)
+      .finally(() => {
+        if (this.countJobs.get(sessionId) === job) this.countJobs.delete(sessionId)
+      })
+    this.countJobs.set(sessionId, job)
+  }
+
+  private async cancelCount(sessionId: string): Promise<void> {
+    const job = this.countJobs.get(sessionId)
+    if (!job) return
+    job.cancelled = true
+    this.countJobs.delete(sessionId)
+    if (job.pid === undefined) return
+    try {
+      const control = await this.ensureControl()
+      await control.query('SELECT pg_cancel_backend($1)', [job.pid])
+    } catch {
+      /* the count ends at its own timeout */
+    }
+  }
+
+  private poolHasFreeConnection(): boolean {
+    return this.pool.idleCount > 0 || this.pool.totalCount < this.conn.config.poolSize
+  }
+
+  /** result cursors one connection may hold, leaving room for everything else */
+  private cursorLimit(): number {
+    return Math.max(1, this.conn.config.poolSize - CURSOR_POOL_RESERVE)
+  }
+
+  /**
+   * Makes room for one more pooled result cursor by releasing the least
+   * recently used ones. Their results stay usable: paging and "load more"
+   * re-run the query from where it stopped.
+   */
+  private async evictCursors(): Promise<void> {
+    const pooled = [...this.cursors.entries()]
+      .filter(([id, c]) => !c.closed && !c.onTxnClient && !this.inFlight.has(id))
+      .sort((a, b) => a[1].lastAccessAt - b[1].lastAccessAt)
+    const open = [...this.cursors.values()].filter((c) => !c.closed && !c.onTxnClient).length
+    let excess = open + 1 - this.cursorLimit()
+    for (const [id] of pooled) {
+      if (excess <= 0) break
+      await this.releaseCursor(id).catch(() => undefined)
+      excess--
+    }
+  }
+
   /** exact row count of a query, or undefined when it takes longer than `timeoutMs` */
-  private async countQueryRows(sql: string, timeoutMs = 3000): Promise<number | undefined> {
+  private async countQueryRows(
+    sql: string,
+    timeoutMs = 3000,
+    onBackend?: (pid: number) => void
+  ): Promise<number | undefined> {
     try {
       const cleanSql = sql.trim().replace(/;+\s*$/, '')
       const countSql = `SELECT count(*)::text AS total FROM (${cleanSql}) AS _total_count_sub`
       const client = await this.pool.connect()
       try {
+        if (onBackend) onBackend(await this.backendPid(client))
         // SET LOCAL: the timeout ends with this transaction instead of
         // overwriting the connection's own statement_timeout
         await client.query('BEGIN READ ONLY')
@@ -710,7 +821,11 @@ export class PostgresDriverSession implements DriverSession {
   private async closeTxnBoundCursors(): Promise<void> {
     for (const id of [...this.cursors.keys()]) {
       const s = this.cursors.get(id)
-      if (s?.onTxnClient) await this.closeSession(id).catch(() => undefined)
+      if (!s?.onTxnClient) continue
+      await this.closeSession(id).catch(() => undefined)
+      // its rows came from the transaction's view; don't continue them outside it
+      const closed = this.closedSessions.get(id)
+      if (closed) closed.fetched = undefined
     }
   }
 
@@ -1093,6 +1208,7 @@ async tableColumns(schema: string, table: string): Promise<TableColumnMeta[]> {
       clearInterval(this.sweeper)
       this.sweeper = undefined
     }
+    for (const id of [...this.countJobs.keys()]) await this.cancelCount(id)
     for (const id of [...this.cursors.keys()]) {
       await this.closeSession(id).catch(() => undefined)
     }

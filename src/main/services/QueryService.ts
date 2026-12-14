@@ -132,6 +132,12 @@ export class QueryService {
     return s.cancel(sessionId)
   }
 
+  /** total of a result counted in the background; undefined when unknown */
+  async totalRows(connectionId: string, sessionId: string): Promise<number | undefined> {
+    if (!this.connections.isOpen(connectionId)) return undefined
+    return this.connections.getSession(connectionId).totalRows(sessionId)
+  }
+
   async close(connectionId: string, sessionId: string): Promise<void> {
     if (!this.connections.isOpen(connectionId)) return
     const s = this.connections.getSession(connectionId)

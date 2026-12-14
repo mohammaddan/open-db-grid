@@ -1266,27 +1266,22 @@ async function runStatements(
         ? await window.api.query.executeScript({ ...req, statements: statements.map((x) => x.text) })
         : await window.api.query.execute({ ...req, sql: statements[0].text })
 
-    let plan: SafeEditPlan | null = null
-    if (result.page) {
-      // the edit plan must come from the statement that produced these rows
-      const source = statements[result.resultStatementIndex ?? 0]
-      // sequential on purpose: the result cursor already holds a pooled
-      // client, so don't ask the pool for two more at once
-      plan = source ? await fetchPlan(connectionId, source.text, result).catch(() => null) : null
-      const fks = await fetchResultForeignKeys(connectionId, result)
-      if (fks.length > 0) result.foreignKeys = fks
-    }
-
+    // rows show at once; the edit plan, FK links and total follow
     update({
       running: false,
       runningKey: undefined,
       result,
-      plan,
+      plan: null,
       pageNumber: 1,
       hasMore: result.page?.hasMore ?? false,
       error: null,
       ...NO_PENDING
     })
+    if (result.page) {
+      // the edit plan must come from the statement that produced these rows
+      const source = statements[result.resultStatementIndex ?? 0]
+      completeResultInBackground(tabId, connectionId, source?.text ?? null, result)
+    }
   } catch (err) {
     update({
       running: false,
@@ -1296,6 +1291,57 @@ async function runStatements(
   } finally {
     // BEGIN/COMMIT/ROLLBACK in the editor change the transaction badge
     void getState().refreshTxnState(connectionId)
+  }
+}
+
+/** the tab still shows this run's result (load more replaces the object, not the session) */
+function showsResult(t: EditorTab, result: ExecuteResult): boolean {
+  return t.result === result || (result.sessionId !== undefined && t.result?.sessionId === result.sessionId)
+}
+
+/**
+ * After a query's rows are on screen: load its edit plan and FK links, then
+ * wait for the background row count. Each lands only if the tab still shows
+ * that result.
+ */
+function completeResultInBackground(
+  tabId: string,
+  connectionId: string,
+  sourceSql: string | null,
+  result: ExecuteResult
+): void {
+  const patch = (fn: (t: EditorTab) => Partial<EditorTab>): void =>
+    useEditorStore.setState((s) => ({
+      tabs: s.tabs.map((t) => (t.id === tabId && showsResult(t, result) ? { ...t, ...fn(t) } : t))
+    }))
+
+  void (async () => {
+    const plan = sourceSql ? await fetchPlan(connectionId, sourceSql, result).catch(() => null) : null
+    const fks = await fetchResultForeignKeys(connectionId, result).catch(() => [])
+    patch((t) => ({
+      plan,
+      result: fks.length > 0 && t.result ? { ...t.result, foreignKeys: fks } : t.result
+    }))
+  })()
+
+  if (result.sessionId && result.page?.hasMore && result.totalRows === undefined) {
+    void window.api.query
+      .totalRows(connectionId, result.sessionId)
+      .catch(() => undefined)
+      .then((total) => {
+        if (total === undefined) return
+        patch((t) =>
+          t.result
+            ? {
+                result: {
+                  ...t.result,
+                  totalRows: total,
+                  page: t.result.page ? { ...t.result.page, totalRows: total } : t.result.page
+                }
+              }
+            : {}
+        )
+      })
   }
 }
 

@@ -83,6 +83,8 @@ export interface RendererApi {
     page: (connectionId: string, sessionId: string, pageSize?: number, pageNumber?: number) => Promise<QueryPage>
     cancel: (connectionId: string, sessionId: string) => Promise<CancelResult>
     close: (connectionId: string, sessionId: string) => Promise<void>
+    /** waits for the background count of a result (undefined when it timed out) */
+    totalRows: (connectionId: string, sessionId: string) => Promise<number | undefined>
     exportResult: (req: ExportRequest) => Promise<ExportResult>
     saveEdits: (
       connectionId: string,

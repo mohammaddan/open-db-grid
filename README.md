@@ -168,7 +168,19 @@ compose.yaml
 - Recent connections, expanded tree state, and per-tab state (SQL, connection, results, scroll)
   are part of the same persisted workspace.
 
-## 8. Running the app
+## 8. Installing and running the app
+
+**Install (Linux x64)** from the [latest release](https://github.com/mohammaddan/open-db-grid/releases/latest):
+
+- **AppImage** (`OpenDBGrid-<version>-x86_64.AppImage`): make it executable and run it. It updates
+  itself: new versions download in the background and install when you click
+  *Restart to update* in the status bar. Requires FUSE (present on most desktop distros).
+- **.deb** (`opendbgrid_<version>_amd64.deb`): `sudo apt install ./opendbgrid_<version>_amd64.deb`.
+  The app tells you when a new version is out; install it the same way.
+
+Update checks can be turned off in **Settings → Updates**.
+
+**From source:**
 
 ```bash
 npm install
@@ -184,13 +196,17 @@ On first run, use the sidebar (**New Connection**, `Ctrl+Shift+N`) — host/port
 SSL, SSH tunnel, read-only flag, color, tags, group. Double-click a table in the explorer to
 browse its data; `Ctrl+Enter` executes SQL in the active tab.
 
+**Settings** (`Ctrl+,`, the gear in the toolbar, or the command palette): editor font and tab
+size, rows per page and the "load more" row limit, SQL formatting with a live preview, safety
+confirmations, theme and updates. Changes apply immediately.
+
 ## 9. Running the tests
 
 ```bash
-npm run test:unit                    # 67 unit tests (no external deps)
+npm run test:unit                    # 142 unit tests (no external deps)
 
 npm run db:up                        # dockerized PostgreSQL 16 on 127.0.0.1:54329
-npm run test:integration             # 37 tests against the real server
+npm run test:integration             # 67 tests against the real server
 npm run db:down
 
 npm test                             # everything (integration auto-skips if no DB,
@@ -198,8 +214,9 @@ npm test                             # everything (integration auto-skips if no 
 ```
 
 Integration coverage: connect/test, cursor paging (10k rows), cancellation, read-only enforcement
-*at the engine*, safe-edit save + transaction commit/rollback, export correctness, catalog
-metadata, error `SQLSTATE` reporting.
+*at the engine*, safe-edit save + transaction commit/rollback, row insert/delete, export
+correctness, catalog metadata, error `SQLSTATE` reporting, table-open and query-result
+performance (background counts, connection-pool limits).
 
 Headless sanity check (CI): `xvfb-run -a electron scripts/full-app-check.js --no-sandbox` —
 verifies the real main process boots, the IPC bridge is present, and React mounts.
@@ -225,6 +242,7 @@ palette (`Ctrl+Shift+P`) lists every action with its binding.
 | Refresh explorer | `Ctrl+Shift+R` |
 | Query history | `Ctrl+Shift+H` |
 | Begin / Commit / Rollback | toolbar + palette |
+| Settings | `Ctrl+,` |
 
 ## 11. Known limitations
 
@@ -234,10 +252,16 @@ palette (`Ctrl+Shift+P`) lists every action with its binding.
   exposed.
 - Safe editing requires a single source table with a discoverable PK; CTEs/joins/aggregates/views
   render read-only with an explicit reason rather than being guessed.
-- Results are page-cached in the renderer (rows fetched so far); unbounded scrolling relies on the
-  cursor + "Load more" rather than one continuous infinite scroll.
-- Shortcut rebinding is stored in settings but currently edited in the settings JSON, not a GUI
-  editor.
+- Results are page-cached in the renderer (rows fetched so far, up to the limit in Settings →
+  Results); unbounded scrolling relies on the cursor + "Load more" rather than one continuous
+  infinite scroll.
+- Each connection keeps at most *pool size − 2* query results on an open cursor. Older ones
+  release their connection; "Load more" on them re-runs the query with `OFFSET`, so a query
+  without `ORDER BY` may return rows in a different order.
+- Large unfiltered tables (≥ 200k rows) show an estimated total (≈) from table statistics.
+- Jumping to a very deep page of a huge table is slow (`OFFSET` paging).
+- Keyboard shortcuts are fixed (no rebinding UI yet).
+- Linux builds only (AppImage, .deb); macOS and Windows packages are not published yet.
 - Single-window workspace (no detachable result panes).
 
 ## 12. Recommended next features
@@ -248,8 +272,9 @@ palette (`Ctrl+Shift+P`) lists every action with its binding.
 3. **Query profiler view** — EXPLAIN/EXPLAIN ANALYZE are implemented; add plan visualization
    (tree + cost bars).
 4. **Data import** (CSV/JSON → table) to mirror streaming export.
-5. **GUI for keyboard-shortcut rebinding** (the registry abstraction is already in place).
+5. **Keyboard-shortcut rebinding** in Settings (the registry abstraction is already in place).
 6. **Connection color/tag-driven chrome** — e.g. auto-tint the whole window frame for
    production-tagged connections.
 7. **Multi-statement "Run as one transaction" toggle** and savepoints per script block.
-8. **Auto-update + signing** pipeline (electron-builder) for distributable installs.
+8. **macOS and Windows packages** (signed), using the same auto-update pipeline.
+9. **Keyset paging** for deep pages of huge tables.

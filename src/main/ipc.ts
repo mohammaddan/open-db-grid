@@ -104,6 +104,9 @@ export function registerIpc(services: AppServices): void {
   handle(IPC.queryCancel, async (connectionId: string, sessionId: string) =>
     queries.cancel(connectionId, sessionId)
   )
+  handle(IPC.queryTotal, async (connectionId: string, sessionId: string) =>
+    queries.totalRows(connectionId, sessionId)
+  )
   handle(IPC.queryClose, async (connectionId: string, sessionId: string) =>
     queries.close(connectionId, sessionId)
   )

@@ -66,6 +66,12 @@ export interface DriverSession {
   /** Releases a cursor session and its dedicated connection. */
   closeSession(sessionId: string): Promise<void>
 
+  /**
+   * Total rows of a result whose first page came back before it was counted.
+   * Resolves when the background count ends; undefined if it timed out.
+   */
+  totalRows(sessionId: string): Promise<number | undefined>
+
   /** Runs EXPLAIN (optionally ANALYZE) and returns the plan text lines. */
   explain(sql: string, analyze: boolean): Promise<ExplainResult>
 
