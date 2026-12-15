@@ -167,7 +167,9 @@ compose.yaml
 - **Passwords are never in that file.** `CredentialStore` encrypts via Electron
   `safeStorage` (macOS Keychain / Windows DPAPI / libsecret) and stores only `{cipher, blob, iv}`
   against a `secretId`; if no OS keychain is available the store is in-memory only and the user is
-  told — there is no plaintext fallback. The abstraction is mockable (unit-tested).
+  told — there is no plaintext fallback. A password is on disk as soon as its connection is saved.
+  On Linux desktops Chromium doesn't recognise (niri, sway, Hyprland, i3, …) the app asks for the
+  Secret Service keyring itself; `--password-store=…` overrides that. The abstraction is mockable (unit-tested).
 - Recent connections, expanded tree state, and per-tab state (SQL, connection, results, scroll)
   are part of the same persisted workspace.
 

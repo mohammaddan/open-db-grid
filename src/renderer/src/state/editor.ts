@@ -168,6 +168,8 @@ interface EditorState {
   /** called after a connection was re-pointed from oldDb to newDb */
   onDatabaseSwitched: (connectionId: string, oldDb: string, newDb: string) => void
   reloadBrowse: (tabId: string) => Promise<void>
+  /** lets table tabs that never loaded try once more (the connection was opened or edited) */
+  retryFailedLoads: (connectionId: string) => void
   setFilters: (tabId: string, filters: FilterCondition[]) => void
   applyFilters: (tabId: string, filters?: FilterCondition[]) => Promise<void>
   openQueryForTab: (tabId: string) => void
@@ -318,6 +320,13 @@ export const useEditorStore = create<EditorState>((set, get) => ({
           ? get().activeId
           : next[0]?.id ?? null
     })
+  },
+
+  retryFailedLoads(connectionId) {
+    const failed = (t: EditorTab): boolean =>
+      t.connectionId === connectionId && t.kind === 'browse' && !t.result && !t.running && t.error !== null
+    if (!get().tabs.some(failed)) return
+    set((s) => ({ tabs: s.tabs.map((t) => (failed(t) ? { ...t, error: null } : t)) }))
   },
 
   async reloadBrowse(tabId) {

@@ -59,7 +59,8 @@ export function registerIpc(services: AppServices): void {
   handle(IPC.appInfo, async () => ({
     version: app.getVersion(),
     platform: process.platform,
-    electron: process.versions.electron ?? ''
+    electron: process.versions.electron ?? '',
+    savesPasswords: connections.savesPasswords
   }))
 
   // -- import ---------------------------------------------------------------

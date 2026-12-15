@@ -34,6 +34,9 @@ interface PgErrorLike {
   stack?: string
 }
 
+export const NO_PASSWORD_MESSAGE =
+  'This connection needs a password, but none is saved. Edit the connection and enter its password.'
+
 export function isQueryError(err: unknown): err is DatabaseError {
   return err instanceof DatabaseError
 }
@@ -42,6 +45,10 @@ export function toQueryErrorInfo(err: unknown): QueryErrorInfo {
   if (err instanceof DatabaseError) return err.info
 
   const pg = err as PgErrorLike
+  // pg's wording for "the server wants a password and we have none"
+  if (typeof pg?.message === 'string' && pg.message.includes('client password must be a')) {
+    return { message: NO_PASSWORD_MESSAGE, code: 'ODG_NO_PASSWORD' }
+  }
   if (pg && typeof pg.message === 'string') {
     return {
       message: pg.message,

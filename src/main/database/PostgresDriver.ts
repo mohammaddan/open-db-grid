@@ -16,7 +16,7 @@
 // is a UX aid only (friendly messages, confirm dialogs) — never a security
 // boundary.
 
-import { Pool, types as pgTypes, type PoolClient } from 'pg'
+import { Client, Pool, types as pgTypes, type PoolClient } from 'pg'
 import { randomUUID } from 'node:crypto'
 import type { DbConnection } from '@shared/models/connection'
 import type {
@@ -147,6 +147,28 @@ interface ImportRun {
   cancelling?: Promise<unknown>
 }
 
+/**
+ * pg leaves the socket open when it gives up on a login itself (a password is
+ * needed but none is known). The server then holds a connection slot until its
+ * login timeout, so a few retries would fill it.
+ */
+class LoginSafeClient extends Client {
+  connect(): Promise<Client>
+  connect(callback: ((err: Error) => void) | ((err: null, c: Client) => void)): void
+  connect(callback?: ((err: Error) => void) | ((err: null, c: Client) => void)): Promise<Client> | void {
+    // pg-pool always passes a callback
+    if (!callback) return super.connect()
+    super.connect((err: Error | null) => {
+      if (err) {
+        const { stream } = (this as unknown as { connection: { stream: { destroy(): void } } }).connection
+        this.end(() => undefined)
+        stream.destroy()
+      }
+      ;(callback as (err: Error | null, c: Client) => void)(err, this)
+    })
+  }
+}
+
 export class PostgresDriverSession implements DriverSession {
   readonly engine = 'postgresql' as const
   readonly connectionId: string
@@ -203,7 +225,8 @@ export class PostgresDriverSession implements DriverSession {
       max: conn.config.poolSize,
       idleTimeoutMillis: 60_000,
       options: options.join(' '),
-      types: RAW_TEMPORAL_TYPES
+      types: RAW_TEMPORAL_TYPES,
+      Client: LoginSafeClient
     })
 
     // A connection the server drops must not take the app down: queries on it

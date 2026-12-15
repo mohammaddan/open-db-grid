@@ -6,6 +6,7 @@ import { join } from 'node:path'
 import { existsSync } from 'node:fs'
 import { JsonStore, storeFilePath } from '@main/persistence/Store'
 import { CredentialStore } from '@main/persistence/CredentialStore'
+import { passwordStoreFor } from '@main/persistence/passwordStore'
 import { defaultAppData } from '@main/services/AppData'
 import type { AppData } from '@main/services/AppData'
 import { ConnectionService } from '@main/services/ConnectionService'
@@ -19,6 +20,12 @@ import { ImportService } from '@main/services/ImportService'
 import { IPC } from '@shared/ipc/channels'
 import type { InstallKind } from '@shared/models/updates'
 import { registerIpc, type AppServices } from '@main/ipc'
+
+// must be decided before the app is ready; an explicit switch wins
+const passwordStore = passwordStoreFor(process.platform, process.env.XDG_CURRENT_DESKTOP)
+if (passwordStore && !app.commandLine.hasSwitch('password-store')) {
+  app.commandLine.appendSwitch('password-store', passwordStore)
+}
 
 let mainWindow: BrowserWindow | null = null
 
@@ -157,16 +164,10 @@ app.on('window-all-closed', () => {
 async function persistOnExit(): Promise<void> {
   if (!store || !credentials || !appReady) return
   try {
-    const data = store.data
-    if (credentials.available) {
-      data.key = data.key ?? credentials.initKey() ?? undefined
-      data.credentials = credentials.toPersisted()
-      await store.save()
-    } else {
-      // memory-only credentials must not be written — strip them
-      data.credentials = {}
-      await store.save()
-    }
+    // holds encrypted secrets only: memory-only ones are never in it, and saved
+    // ones survive a run in which the keyring could not be opened
+    store.data.credentials = credentials.toPersisted()
+    await store.save()
   } catch (err) {
     console.warn('[main] could not persist app data on exit:', err)
   }

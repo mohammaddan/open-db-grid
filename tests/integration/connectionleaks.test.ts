@@ -4,6 +4,7 @@
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from 'vitest'
 import { Client } from 'pg'
 import { ConnectionService } from '@main/services/ConnectionService'
+import { driverRegistry } from '@main/database/driverRegistry'
 import { QueryService } from '@main/services/QueryService'
 import type { HistoryService } from '@main/services/HistoryService'
 import type { JsonStore } from '@main/persistence/Store'
@@ -227,6 +228,32 @@ describe.skipIf(!available)('connections are given back to the server', () => {
       expect(left.rows[0].n).toBe(0)
     } finally {
       await Promise.race([s.dispose(), sleep(2000)])
+    }
+    await settles(0)
+  })
+
+  it('logging in without the needed password leaves no connection behind', async () => {
+    const connection = makeConnection({ config: config() })
+    const factory = driverRegistry.forEngine('postgresql')
+    // before the login the server knows no application name: count open logins
+    const logins = async (): Promise<number> =>
+      (
+        await admin.query(
+          `SELECT count(*)::int AS n FROM pg_stat_activity WHERE client_port IS NOT NULL AND state IS NULL`
+        )
+      ).rows[0].n
+    const env = process.env.PGPASSWORD
+    delete process.env.PGPASSWORD
+    try {
+      for (let i = 0; i < 25; i++) {
+        await expect(factory.connect({ connection, secretProvider: async () => null })).rejects.toThrow(
+          /needs a password, but none is saved/
+        )
+      }
+      // other test files may be logging in right now, so allow a few
+      await expect.poll(logins, { timeout: 2000, interval: 50 }).toBeLessThan(5)
+    } finally {
+      if (env !== undefined) process.env.PGPASSWORD = env
     }
     await settles(0)
   })

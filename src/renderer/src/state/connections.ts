@@ -46,6 +46,14 @@ interface ConnectionsState {
   renameConnection: (id: string, name: string) => Promise<void>
 }
 
+/** what failed to load while the connection could not be opened gets one more try */
+function retryAfterOpen(id: string): void {
+  useEditorStore.getState().retryFailedLoads(id)
+  const explorer = useExplorerStore.getState()
+  // loads the tree only when it is still missing
+  if (explorer.activeConnectionId === id) explorer.setActiveConnection(id)
+}
+
 export const useConnectionsStore = create<ConnectionsState>((set, get) => ({
   connections: [],
   groups: [],
@@ -88,7 +96,9 @@ export const useConnectionsStore = create<ConnectionsState>((set, get) => ({
   async refreshOpen() {
     try {
       const open = await window.api.connections.listOpen()
+      const before = get().openInfo
       set({ openInfo: Object.fromEntries(open.map((o) => [o.connectionId, o])) })
+      for (const o of open) if (!before[o.connectionId]) retryAfterOpen(o.connectionId)
     } catch {
       /* non-fatal: badge state only */
     }
@@ -102,6 +112,15 @@ export const useConnectionsStore = create<ConnectionsState>((set, get) => ({
       })
       const list = get().connections.filter((c) => c.id !== saved.id)
       set({ connections: [...list, saved] })
+      if (password) {
+        retryAfterOpen(saved.id)
+        const { savesPasswords } = await window.api.app.info()
+        if (!savesPasswords) {
+          useUiStore
+            .getState()
+            .pushToast('error', 'No system keyring was found: this password is forgotten when the app closes.')
+        }
+      }
       return saved
     } catch (err) {
       useUiStore.getState().pushToast('error', extractApiError(err).message)
@@ -148,6 +167,7 @@ export const useConnectionsStore = create<ConnectionsState>((set, get) => ({
         openInfo: { ...s.openInfo, [id]: info },
         selectedId: id
       }))
+      retryAfterOpen(id)
       return true
     } catch (err) {
       useUiStore.getState().pushToast('error', extractApiError(err).message)

@@ -57,7 +57,7 @@ export type {
 /** Typed surface exposed on window.api by the preload script. */
 export interface RendererApi {
   app: {
-    info: () => Promise<{ version: string; platform: string; electron: string }>
+    info: () => Promise<{ version: string; platform: string; electron: string; savesPasswords: boolean }>
   }
   connections: {
     list: () => Promise<DbConnection[]>

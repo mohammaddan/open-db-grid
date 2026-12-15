@@ -31,6 +31,11 @@ export class ConnectionService {
     private readonly credentials: CredentialStoreLike
   ) {}
 
+  /** false: no usable keyring, passwords are kept until the app closes */
+  get savesPasswords(): boolean {
+    return this.credentials.available
+  }
+
   // -- data access ---------------------------------------------------------
 
   list(): DbConnection[] {
@@ -47,6 +52,14 @@ export class ConnectionService {
 
   // -- persistence ---------------------------------------------------------
 
+  /** Puts the encrypted secrets into the app data, so they are on disk with the next save. */
+  private syncSecrets(): void {
+    if (!this.credentials.available) return
+    const data = this.store.data
+    data.key = this.credentials.initKey() ?? data.key
+    data.credentials = this.credentials.toPersisted()
+  }
+
   async save(req: ConnectionSaveRequest): Promise<DbConnection> {
     const data = this.store.data
     const existing = data.connections.find((c) => c.id === req.connection.id)
@@ -56,6 +69,7 @@ export class ConnectionService {
       const secretId = existing?.secretId
       const newSecretId = await this.credentials.put(req.password, secretId)
       connection = { ...req.connection, secretId: newSecretId, updatedAt: Date.now() }
+      this.syncSecrets()
     } else if (existing?.secretId) {
       connection = { ...req.connection, secretId: existing.secretId, updatedAt: Date.now() }
     } else {
@@ -74,7 +88,10 @@ export class ConnectionService {
     const conn = data.connections.find((c) => c.id === id)
     if (conn) {
       await this.closeSession(id).catch(() => undefined)
-      if (conn.secretId) await this.credentials.delete(conn.secretId)
+      if (conn.secretId) {
+        await this.credentials.delete(conn.secretId)
+        this.syncSecrets()
+      }
       data.connections = data.connections.filter((c) => c.id !== id)
       data.recents = data.recents.filter((r) => r.connectionId !== id)
       delete data.history[id]
@@ -95,7 +112,10 @@ export class ConnectionService {
     }
     if (source.secretId) {
       const secret = await this.credentials.get(source.secretId)
-      if (secret !== null) copy.secretId = await this.credentials.put(secret)
+      if (secret !== null) {
+        copy.secretId = await this.credentials.put(secret)
+        this.syncSecrets()
+      }
     }
     this.store.data.connections.push(copy)
     await this.store.save()

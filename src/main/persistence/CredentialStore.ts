@@ -91,8 +91,13 @@ export class CredentialStore implements CredentialStoreLike {
   async put(secret: string, id?: string): Promise<string> {
     const secretId = id ?? crypto.randomUUID()
     this.blobs.set(secretId, secret)
+    // no usable key (first secret, or the saved one can't be unwrapped any more)
+    if (!this.appKey) this.initKey()
     if (this.appKey) {
       this.persisted.set(secretId, encryptWithKey(secret, this.appKey))
+    } else {
+      // memory-only: an older password must not come back on the next start
+      this.persisted.delete(secretId)
     }
     return secretId
   }

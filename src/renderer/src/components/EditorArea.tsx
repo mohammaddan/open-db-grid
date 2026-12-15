@@ -369,12 +369,13 @@ function TabPane({ tab }: { tab: EditorTab }): JSX.Element {
   const setViewMode = useEditorStore((s) => s.setViewMode)
   const openQueryForTab = useEditorStore((s) => s.openQueryForTab)
 
-  // Auto-reload data for restored browse tabs
+  // Load restored browse tabs once. Never again after an error: that would retry
+  // in a loop and open connections until the server refuses (see retryFailedLoads).
   useEffect(() => {
-    if (tab.kind === 'browse' && !tab.result && !tab.running && tab.connectionId && tab.browseTarget) {
+    if (tab.kind === 'browse' && !tab.result && !tab.error && !tab.running && tab.connectionId && tab.browseTarget) {
       void reloadBrowse(tab.id)
     }
-  }, [tab.id, tab.kind, tab.result, tab.running, tab.connectionId, tab.browseTarget, reloadBrowse])
+  }, [tab.id, tab.kind, tab.result, tab.error, tab.running, tab.connectionId, tab.browseTarget, reloadBrowse])
 
   const readOnly = useConnectionsStore(
     (s) => (tab.connectionId ? s.openInfo[tab.connectionId]?.readOnly : false) ?? false
