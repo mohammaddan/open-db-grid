@@ -67,6 +67,7 @@ import {
 import { streamExport } from './postgresExport'
 import { copyFileIntoTable, type CopyFileInput } from './postgresImport'
 import { quoteIdent } from '@shared/import/parse'
+import { formatPlanText, parsePlanJson } from '@shared/plan/plan'
 import type { ImportResult } from '@shared/models/importData'
 import { buildPgSsl, mapResultKind } from './postgresHelpers'
 import { buildBrowseSql, type FilterCondition } from '@shared/sql/filters'
@@ -453,7 +454,7 @@ export class PostgresDriverSession implements DriverSession {
 
   async explain(sql: string, analyze: boolean): Promise<ExplainResult> {
     const startedAt = Date.now()
-    const body = analyze ? 'EXPLAIN (ANALYZE, BUFFERS, FORMAT TEXT)' : 'EXPLAIN (FORMAT TEXT)'
+    const body = analyze ? 'EXPLAIN (ANALYZE, BUFFERS, FORMAT JSON)' : 'EXPLAIN (FORMAT JSON)'
     const client = this.txnClient ?? (await this.pool.connect())
     const pid = await this.backendPid(client)
     const key = randomUUID()
@@ -466,8 +467,10 @@ export class PostgresDriverSession implements DriverSession {
     const undo = inUserTxn ? 'ROLLBACK TO SAVEPOINT dbg_explain' : 'ROLLBACK'
     try {
       if (guard) await client.query(guard)
-      const res = await client.query<{ 'QUERY PLAN': string }>(`${body}\n${sql}`)
-      return { rows: res.rows.map((r) => r['QUERY PLAN']), durationMs: Date.now() - startedAt }
+      const res = await client.query<{ 'QUERY PLAN': unknown }>(`${body}\n${sql}`)
+      const raw = res.rows[0]?.['QUERY PLAN']
+      const json = typeof raw === 'string' ? raw : JSON.stringify(raw)
+      return { rows: formatPlanText(parsePlanJson(json)), json, analyzed: analyze, durationMs: Date.now() - startedAt }
     } catch (err) {
       throw shiftPosition(toQueryErrorInfo(err), body.length + 1)
     } finally {

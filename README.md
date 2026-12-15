@@ -197,6 +197,16 @@ On first run, use the sidebar (**New Connection**, `Ctrl+Shift+N`) — host/port
 SSL, SSH tunnel, read-only flag, color, tags, group. Double-click a table in the explorer to
 browse its data; `Ctrl+Enter` executes SQL in the active tab.
 
+**Query plans**: **Explain** (`Ctrl+Shift+E`) and **Explain Analyze** (`Ctrl+Shift+A`) show the plan
+as a tree: each step's own time (or cost) as a bar and a share of the total, actual vs estimated
+rows, loops, and the selected step's details (filters, index conditions, buffers). Hotspots are
+flagged: slow steps, row estimates off by 10× or more, full scans whose filter discards most
+rows, sorts/hashes that spill to disk, and nested loops with many iterations. Parallel workers
+are counted once. Analyze of INSERT/UPDATE/DELETE runs in a transaction that is rolled back. A
+typed `EXPLAIN …` (text or JSON) gets the same tree, **Text** shows the plain plan, and the
+command palette's **Open Query Plan from Clipboard** opens a plan copied from psql, logs or
+another tool.
+
 **Import data**: right-click a table in the explorer → **Import Data…** (or the command palette
 with a table tab open). CSV/TSV, JSON arrays and JSON Lines; the delimiter, header row and BOM
 are detected, columns are matched by name and can be remapped or skipped. Rows are streamed
@@ -211,10 +221,10 @@ confirmations, theme and updates. Changes apply immediately.
 ## 9. Running the tests
 
 ```bash
-npm run test:unit                    # 157 unit tests (no external deps)
+npm run test:unit                    # 167 unit tests (no external deps)
 
 npm run db:up                        # dockerized PostgreSQL 16 on 127.0.0.1:54329
-npm run test:integration             # 81 tests against the real server
+npm run test:integration             # 87 tests against the real server
 npm run db:down
 
 npm test                             # everything (integration auto-skips if no DB,
@@ -223,7 +233,8 @@ npm test                             # everything (integration auto-skips if no 
 
 Integration coverage: connect/test, cursor paging (10k rows), cancellation, read-only enforcement
 *at the engine*, safe-edit save + transaction commit/rollback, row insert/delete, export
-correctness, import (100k typed rows, error lines, cancel, sequences, transactions), catalog metadata, error `SQLSTATE` reporting, table-open and query-result
+correctness, import (100k typed rows, error lines, cancel, sequences, transactions), query plans (text/JSON
+parity, parallel timing, spill and scan hotspots), catalog metadata, error `SQLSTATE` reporting, table-open and query-result
 performance (background counts, connection-pool limits).
 
 Headless sanity check (CI): `xvfb-run -a electron scripts/full-app-check.js --no-sandbox` —
@@ -279,11 +290,9 @@ palette (`Ctrl+Shift+P`) lists every action with its binding.
 1. **MySQL driver** (+ SQLite for local files) — the registry and shared SQL utilities already
    parameterize by dialect.
 2. **Table designer** (visual ALTER: columns/constraints/indexes) and a **schema diff** view.
-3. **Query profiler view** — EXPLAIN/EXPLAIN ANALYZE are implemented; add plan visualization
-   (tree + cost bars).
-4. **Keyboard-shortcut rebinding** in Settings (the registry abstraction is already in place).
-5. **Connection color/tag-driven chrome** — e.g. auto-tint the whole window frame for
+3. **Keyboard-shortcut rebinding** in Settings (the registry abstraction is already in place).
+4. **Connection color/tag-driven chrome** — e.g. auto-tint the whole window frame for
    production-tagged connections.
-6. **Multi-statement "Run as one transaction" toggle** and savepoints per script block.
-7. **macOS and Windows packages** (signed), using the same auto-update pipeline.
-8. **Keyset paging** for deep pages of huge tables.
+5. **Multi-statement "Run as one transaction" toggle** and savepoints per script block.
+6. **macOS and Windows packages** (signed), using the same auto-update pipeline.
+7. **Keyset paging** for deep pages of huge tables.

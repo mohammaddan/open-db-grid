@@ -98,6 +98,8 @@ export interface ExecuteResult {
   /** returned by script execution: results of each statement */
   statements?: ScriptStatementResult
   warning?: string
+  /** EXPLAIN from the Explain actions: the JSON plan behind the text rows */
+  planJson?: string
   /** table browse only: outgoing foreign keys of the browsed table */
   foreignKeys?: ForeignKeyRef[]
 }
@@ -171,6 +173,10 @@ export interface ExportResult {
 }
 
 export interface ExplainResult {
+  /** the plan as text lines */
   rows: string[]
+  /** EXPLAIN (FORMAT JSON) output the text was made from */
+  json?: string
+  analyzed?: boolean
   durationMs: number
 }

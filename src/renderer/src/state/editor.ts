@@ -1,4 +1,5 @@
 import { create } from 'zustand'
+import { formatPlanText, parsePlan } from '@shared/plan/plan'
 import type {
   ExecuteResult,
   QueryErrorInfo,
@@ -18,6 +19,7 @@ import type {
 } from '@shared/models/explorer'
 import { splitSqlStatements, statementsForSelection, type SplitStatement } from '@shared/sql/splitter'
 import { assessStatements } from '@shared/sql/safety'
+import { classifyStatement } from '@shared/sql/classifier'
 import { locateError } from '@shared/sql/errorLocation'
 import { buildBrowseSql, type FilterCondition } from '@shared/sql/filters'
 import { useUiStore } from './ui'
@@ -138,7 +140,10 @@ interface EditorState {
   run: (tabId: string, mode: RunMode) => Promise<void>
   cancelRun: (tabId: string) => Promise<void>
   loadMore: (tabId: string) => Promise<void>
-  explain: (tabId: string, analyze: boolean) => Promise<void>
+  /** confirmed: the user already agreed to analyze a data change inside their transaction */
+  explain: (tabId: string, analyze: boolean, confirmed?: boolean) => Promise<void>
+  /** opens a pasted EXPLAIN output (text or JSON) in a new tab; returns an error message */
+  openPlanTab: (text: string) => string | null
   exportResult: (tabId: string, format: ExportFormat) => Promise<void>
   applyEdit: (
     tabId: string,
@@ -736,7 +741,36 @@ async cancelRun(tabId) {
     }
   },
 
-  async explain(tabId, analyze) {
+  openPlanTab(text) {
+    let doc
+    try {
+      doc = parsePlan(text)
+    } catch (err) {
+      return err instanceof Error ? err.message : String(err)
+    }
+    const isJson = /^\s*[[{]/.test(text)
+    const lines = isJson ? formatPlanText(doc) : text.split(/\r?\n/).filter((l) => l.trim() !== '')
+    const id = get().newQueryTab(null, '-- Query plan pasted from the clipboard\n')
+    const cols = [{ name: 'QUERY PLAN', dataType: 'text', nullable: true }]
+    const result: ExecuteResult = {
+      kind: 'EXPLAIN',
+      sql: '',
+      durationMs: 0,
+      planJson: isJson ? text : undefined,
+      columns: cols,
+      page: {
+        columns: cols,
+        rows: lines.map((line, i) => ({ __rowId: i + 1, 'QUERY PLAN': line })),
+        hasMore: false,
+        fetched: lines.length
+      },
+      rowsAffected: 0
+    }
+    set((s) => ({ tabs: s.tabs.map((t) => (t.id === id ? { ...t, title: 'Pasted plan', result } : t)) }))
+    return null
+  },
+
+  async explain(tabId, analyze, confirmed = false) {
     const tab = get().tabs.find((t) => t.id === tabId)
     if (!tab?.connectionId) return
     if (tab.kind === 'browse') {
@@ -747,6 +781,18 @@ async cancelRun(tabId) {
     const sel = handle ? handle.getSelection() : { from: 0, to: 0, selected: '' }
     const stmts = statementsForSelection(tab.sql, sel.from, sel.to)
     if (stmts.length === 0) return
+    const changesData = ['INSERT', 'UPDATE', 'DELETE', 'MERGE'].includes(classifyStatement(stmts[0].text).kind)
+    if (analyze && changesData && !confirmed && get().txnState[tab.connectionId] === 'open') {
+      useUiStore.getState().requestConfirm({
+        title: 'Explain Analyze runs this statement',
+        message:
+          'Your transaction is open, so the statement runs on a savepoint inside it and is rolled back to that savepoint afterwards. Your earlier work in the transaction is kept.',
+        detail: 'Triggers still fire and sequences still advance.',
+        confirmLabel: 'Run Explain Analyze',
+        onConfirm: () => void get().explain(tabId, analyze, true)
+      })
+      return
+    }
     set((s) => ({
       tabs: s.tabs.map((t) => (t.id === tabId ? { ...t, running: true, error: null } : t))
     }))
@@ -761,6 +807,7 @@ async cancelRun(tabId) {
         kind: 'EXPLAIN',
         sql: stmts[0].text,
         durationMs: plan.durationMs,
+        planJson: plan.json,
         columns: cols,
         page: {
           columns: cols,

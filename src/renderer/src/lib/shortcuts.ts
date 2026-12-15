@@ -6,6 +6,7 @@ import { useUiStore } from '@renderer/state/ui'
 import { useExplorerStore } from '@renderer/state/explorer'
 import { useSettingsStore } from '@renderer/state/settings'
 import { formatSql } from '@shared/sql/formatter'
+import { readText as readClipboard } from '@renderer/lib/clipboard'
 
 export type ActionId =
   | 'execute'
@@ -26,6 +27,7 @@ export type ActionId =
   | 'explainAnalyze'
   | 'settings'
   | 'importData'
+  | 'openPlan'
 
 export interface ShortcutKey {
   key: string
@@ -49,6 +51,7 @@ export const DEFAULT_SHORTCUTS: ShortcutMap = {
   refreshExplorer: [{ key: 'r', ctrl: true, shift: true }],
   history: [{ key: 'h', ctrl: true, shift: true }],
   explain: [{ key: 'e', ctrl: true, shift: true }],
+  explainAnalyze: [{ key: 'a', ctrl: true, shift: true }],
   settings: [{ key: ',', ctrl: true }]
 }
 
@@ -120,6 +123,19 @@ export const actions: Record<ActionId, { title: string; hint?: string; run: () =
     run: () => {
       const id = activeTabId()
       if (id) closeTabSafe(id)
+    }
+  },
+  openPlan: {
+    title: 'Open Query Plan from Clipboard',
+    run: () => {
+      void readClipboard().then((text) => {
+        const error = text ? useEditorStore.getState().openPlanTab(text) : 'The clipboard is empty.'
+        if (error) {
+          useUiStore
+            .getState()
+            .pushToast('error', `No plan on the clipboard. Copy EXPLAIN output (text or JSON) first. ${error}`)
+        }
+      })
     }
   },
   importData: {

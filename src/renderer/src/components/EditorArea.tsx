@@ -12,6 +12,9 @@ import { useExplorerStore } from '@renderer/state/explorer'
 import { closeTabSafe } from '@renderer/lib/shortcuts'
 import { SqlEditor } from './SqlEditor'
 import { ResultTable } from './ResultTable'
+import { PlanView } from './PlanView'
+import { parsePlanJson, planFromResultRows, type PlanDoc } from '@shared/plan/plan'
+import type { ExecuteResult } from '@shared/models/result'
 import { TableStructureView } from './TableStructureView'
 import { FilterBar } from './FilterBar'
 import { colorOf } from '@shared/models/connection'
@@ -461,19 +464,67 @@ function TabPane({ tab }: { tab: EditorTab }): JSX.Element {
           <PanelResizeHandle className="resize-h" />
           <Panel defaultSize={55} minSize={20}>
             <div className="pane-result">
-              <ResultTable
-                tab={tab}
-                readOnly={readOnly}
-                onLoadMore={() => void loadMore(tab.id)}
-                onApplyEdit={(rk, col, oldV, newV, pk) => applyEdit(tab.id, rk, col, oldV, newV, pk)}
-                onSaveEdits={() => void saveEdits(tab.id)}
-                onDiscardEdits={() => discardEdits(tab.id)}
-                onExport={(fmt) => void exportResult(tab.id, fmt)}
-              />
+              <PlanOrResult tab={tab}>
+                <ResultTable
+                  tab={tab}
+                  readOnly={readOnly}
+                  onLoadMore={() => void loadMore(tab.id)}
+                  onApplyEdit={(rk, col, oldV, newV, pk) => applyEdit(tab.id, rk, col, oldV, newV, pk)}
+                  onSaveEdits={() => void saveEdits(tab.id)}
+                  onDiscardEdits={() => discardEdits(tab.id)}
+                  onExport={(fmt) => void exportResult(tab.id, fmt)}
+                />
+              </PlanOrResult>
             </div>
           </Panel>
         </PanelGroup>
       )}
+    </div>
+  )
+}
+
+/** an EXPLAIN result as a plan, if it is one */
+function planOf(result: ExecuteResult | null): PlanDoc | null {
+  if (!result) return null
+  if (result.planJson) {
+    try {
+      return parsePlanJson(result.planJson)
+    } catch {
+      return null
+    }
+  }
+  const cols = result.columns ?? result.page?.columns
+  if (!result.page || cols?.length !== 1 || cols[0].name !== 'QUERY PLAN') return null
+  // only part of a long plan is loaded: a tree of it would be wrong
+  if (result.page.hasMore) return null
+  const lines = result.page.rows.map((r) => {
+    const v = r['QUERY PLAN']
+    return typeof v === 'string' ? v : JSON.stringify(v)
+  })
+  return planFromResultRows(lines)
+}
+
+/** plans show as a tree, with a switch to the plain rows */
+function PlanOrResult({ tab, children }: { tab: EditorTab; children: JSX.Element }): JSX.Element {
+  const doc = useMemo(() => planOf(tab.result), [tab.result])
+  const [view, setView] = useState<'tree' | 'text'>('tree')
+  // a new plan opens as a tree
+  useEffect(() => setView('tree'), [doc])
+  if (!doc || tab.running || tab.error) return children
+  return (
+    <div className="plan-pane">
+      <div className="plan-switch">
+        <span className="result-status ok">Plan</span>
+        <div className="plan-switch-buttons" role="tablist">
+          <button type="button" className={'mode-btn' + (view === 'tree' ? ' active' : '')} onClick={() => setView('tree')}>
+            Tree
+          </button>
+          <button type="button" className={'mode-btn' + (view === 'text' ? ' active' : '')} onClick={() => setView('text')}>
+            Text
+          </button>
+        </div>
+      </div>
+      <div className="plan-pane-body">{view === 'tree' ? <PlanView doc={doc} /> : children}</div>
     </div>
   )
 }
