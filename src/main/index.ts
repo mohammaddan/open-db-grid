@@ -15,6 +15,7 @@ import { TransactionService } from '@main/services/TransactionService'
 import { HistoryService, SavedQueriesService } from '@main/services/HistoryService'
 import { SettingsService } from '@main/services/SettingsService'
 import { UpdateService, type UpdaterLike } from '@main/services/UpdateService'
+import { ImportService } from '@main/services/ImportService'
 import { IPC } from '@shared/ipc/channels'
 import type { InstallKind } from '@shared/models/updates'
 import { registerIpc, type AppServices } from '@main/ipc'
@@ -124,7 +125,11 @@ async function bootstrap(): Promise<void> {
     }
   })
 
-  services = { connections, queries, explorer, transactions, history, saved, settings, updates }
+  const imports = new ImportService(connections, (progress) => {
+    for (const w of BrowserWindow.getAllWindows()) w.webContents.send(IPC.importProgress, progress)
+  })
+
+  services = { connections, queries, explorer, transactions, history, saved, settings, updates, imports }
   registerIpc(services)
 
   // background sweep: close cursor sessions idle > 15 min

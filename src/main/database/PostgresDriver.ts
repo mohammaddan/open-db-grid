@@ -65,6 +65,9 @@ import {
   foreignKeysForRelations
 } from './metadata'
 import { streamExport } from './postgresExport'
+import { copyFileIntoTable, type CopyFileInput } from './postgresImport'
+import { quoteIdent } from '@shared/import/parse'
+import type { ImportResult } from '@shared/models/importData'
 import { buildPgSsl, mapResultKind } from './postgresHelpers'
 import { buildBrowseSql, type FilterCondition } from '@shared/sql/filters'
 import type { DriverSession } from './DatabaseDriver'
@@ -114,6 +117,16 @@ const QUERY_COUNT_TIMEOUT_MS = 3_000
 const CURSOR_POOL_RESERVE = 2
 const CURSOR_SWEEP_INTERVAL_MS = 30_000
 
+interface ImportRun {
+  controller: AbortController
+  /** copy: abort the stream; statement: cancel the backend; prepare/finish: only the flag */
+  phase: 'prepare' | 'statement' | 'copy' | 'finish'
+  cancelled: boolean
+  pid?: number
+  /** a pg_cancel_backend in flight: wait for it before the next statement */
+  cancelling?: Promise<unknown>
+}
+
 export class PostgresDriverSession implements DriverSession {
   readonly engine = 'postgresql' as const
   readonly connectionId: string
@@ -128,6 +141,8 @@ export class PostgresDriverSession implements DriverSession {
   private closedSessions = new Map<string, ClosedSession>()
   /** background counts of query results, by session id */
   private countJobs = new Map<string, CountJob>()
+  /** running imports, by import id */
+  private imports = new Map<string, ImportRun>()
   private inFlight = new Map<string, { client: PoolClient; pid: number }>()
   private controlClient: Client | null = null
   private txnClient: PoolClient | null = null
@@ -1198,6 +1213,153 @@ async tableColumns(schema: string, table: string): Promise<TableColumnMeta[]> {
   }
 
   // -------------------------------------------------------------------------
+  // Import
+  // -------------------------------------------------------------------------
+
+  /**
+   * COPYs a file into a table in one transaction (a savepoint inside the
+   * user's open transaction): any failure or cancel leaves the table as it was.
+   */
+  async importFile(
+    importId: string,
+    input: CopyFileInput,
+    mode: 'append' | 'replace',
+    onProgress: (rows: number, bytesRead: number) => void
+  ): Promise<ImportResult> {
+    if (this.readOnly) {
+      throw new DatabaseError({ message: 'This connection is read-only — importing data is not allowed.', sqlState: '25006' })
+    }
+    const startedAt = Date.now()
+    const controller = new AbortController()
+    const run: ImportRun = { controller, phase: 'prepare', cancelled: false }
+    this.imports.set(importId, run)
+    const cancelledError = (): DatabaseError =>
+      new DatabaseError({ message: 'Import cancelled. No rows were added.', code: 'ODG_IMPORT_CANCELLED' })
+    const step = async (phase: ImportRun['phase']): Promise<void> => {
+      await run.cancelling
+      if (run.cancelled) throw cancelledError()
+      run.phase = phase
+    }
+    const inUserTxn = this.txnClient !== null
+    const client = this.txnClient ?? (await this.pool.connect())
+    let begun = false
+    let broken = false
+    try {
+      const columns = await columnsForTable(client, input.schema, input.table, false)
+      if (columns.length === 0) throw new DatabaseError({ message: `Table ${input.schema}.${input.table} was not found.` })
+      const byName = new Map(columns.map((c) => [c.name, c]))
+      const targets = input.mapping.filter((c): c is string => c !== null)
+      if (new Set(targets).size !== targets.length) {
+        throw new DatabaseError({ message: 'Each table column can be filled from one file column only.' })
+      }
+      for (const name of targets) {
+        const col = byName.get(name)
+        if (!col) throw new DatabaseError({ message: `Column "${name}" does not exist in ${input.schema}.${input.table}.` })
+        if (col.generated) throw new DatabaseError({ message: `Column "${name}" is generated and cannot be imported into.` })
+      }
+
+      await step('prepare')
+      await client.query(inUserTxn ? 'SAVEPOINT odg_import' : 'BEGIN')
+      begun = true
+      run.pid = await this.backendPid(client)
+
+      const qualified = `${quoteIdent(input.schema)}.${quoteIdent(input.table)}`
+      let deletedRows: number | undefined
+      if (mode === 'replace') {
+        // DELETE, not TRUNCATE: works on tables other tables reference
+        await step('statement')
+        deletedRows = (await client.query(`DELETE FROM ${qualified}`)).rowCount ?? 0
+      }
+      await step('copy')
+      const rows = await copyFileIntoTable(client, input, { signal: controller.signal, onProgress })
+      await step('statement')
+      const sequencesAdjusted = await this.raiseSequences(client, input.schema, input.table, targets)
+
+      // past this point a cancel no longer applies
+      await step('finish')
+      await client.query(inUserTxn ? 'RELEASE SAVEPOINT odg_import' : 'COMMIT')
+      begun = false
+      this.browseCounts.clear()
+      if (!inUserTxn) {
+        // fresh statistics so the table's ≈ estimate is right; best effort
+        await client.query(`ANALYZE ${qualified}`).catch(() => undefined)
+      }
+      return { rows, durationMs: Date.now() - startedAt, deletedRows, sequencesAdjusted, inTransaction: inUserTxn }
+    } catch (err) {
+      // no cancel may reach the rollback below or the statements after it
+      run.phase = 'finish'
+      await run.cancelling
+      if (begun) {
+        try {
+          if (inUserTxn) {
+            await client.query('ROLLBACK TO SAVEPOINT odg_import')
+            await client.query('RELEASE SAVEPOINT odg_import')
+          } else {
+            await client.query('ROLLBACK')
+          }
+        } catch {
+          // a connection stuck mid-COPY must not go back to the pool
+          broken = true
+        }
+      }
+      if (run.cancelled) throw cancelledError()
+      throw err instanceof DatabaseError ? err : new DatabaseError(toQueryErrorInfo(err))
+    } finally {
+      this.imports.delete(importId)
+      if (!inUserTxn) client.release(broken ? true : undefined)
+    }
+  }
+
+  /** stops a running import; the server side is cancelled too */
+  async cancelImport(importId: string): Promise<void> {
+    const run = this.imports.get(importId)
+    if (!run || run.cancelled || run.phase === 'finish') return
+    run.cancelled = true
+    if (run.phase === 'copy') {
+      // ends the COPY with CopyFail; nothing else runs on the server
+      run.controller.abort()
+    } else if (run.phase === 'statement' && run.pid !== undefined) {
+      run.cancelling = this.cancelBackend(run.pid).catch(() => undefined)
+      await run.cancelling
+    }
+  }
+
+  private async cancelBackend(pid: number): Promise<void> {
+    const control = await this.ensureControl()
+    await control.query('SELECT pg_cancel_backend($1)', [pid])
+  }
+
+  /**
+   * COPY with explicit ids leaves serial/identity sequences behind; the next
+   * plain INSERT would then hit a duplicate key. Move each one up to max(id).
+   */
+  private async raiseSequences(client: PoolClient, schema: string, table: string, columns: string[]): Promise<string[]> {
+    const qualified = `${quoteIdent(schema)}.${quoteIdent(table)}`
+    const adjusted: string[] = []
+    for (const column of columns) {
+      const seqRes = await client.query<{ seq: string | null }>('SELECT pg_get_serial_sequence($1, $2) AS seq', [
+        qualified,
+        column
+      ])
+      const seq = seqRes.rows[0]?.seq
+      if (!seq) continue
+      const maxRes = await client.query<{ m: string | null }>(`SELECT max(${quoteIdent(column)})::text AS m FROM ${qualified}`)
+      const max = maxRes.rows[0]?.m
+      if (max === null || max === undefined || !/^-?\d+$/.test(max)) continue
+      const cur = await client.query<{ last_value: string; is_called: boolean }>(
+        `SELECT last_value::text AS last_value, is_called FROM ${seq}`
+      )
+      const last = BigInt(cur.rows[0].last_value)
+      const nextWouldBe = cur.rows[0].is_called ? last + 1n : last
+      if (BigInt(max) >= nextWouldBe) {
+        await client.query('SELECT setval($1::regclass, $2::bigint, true)', [seq, max])
+        adjusted.push(seq)
+      }
+    }
+    return adjusted
+  }
+
+  // -------------------------------------------------------------------------
   // Disposal
   // -------------------------------------------------------------------------
 
@@ -1208,6 +1370,7 @@ async tableColumns(schema: string, table: string): Promise<TableColumnMeta[]> {
       clearInterval(this.sweeper)
       this.sweeper = undefined
     }
+    for (const run of this.imports.values()) run.controller.abort()
     for (const id of [...this.countJobs.keys()]) await this.cancelCount(id)
     for (const id of [...this.cursors.keys()]) {
       await this.closeSession(id).catch(() => undefined)

@@ -51,6 +51,13 @@ export const IPC = {
   settingsGet: 'settings:get',
   settingsSet: 'settings:set',
   dialogExportFile: 'dialog:export-file',
+  // import -----------------------------------------------------------------
+  importPickFile: 'import:pick-file',
+  importPreview: 'import:preview',
+  importRun: 'import:run',
+  importCancel: 'import:cancel',
+  /** main → renderer push of ImportProgress */
+  importProgress: 'import:progress',
   // updates ----------------------------------------------------------------
   updatesState: 'updates:state',
   updatesCheck: 'updates:check',

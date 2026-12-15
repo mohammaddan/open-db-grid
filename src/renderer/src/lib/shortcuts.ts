@@ -25,6 +25,7 @@ export type ActionId =
   | 'explain'
   | 'explainAnalyze'
   | 'settings'
+  | 'importData'
 
 export interface ShortcutKey {
   key: string
@@ -119,6 +120,19 @@ export const actions: Record<ActionId, { title: string; hint?: string; run: () =
     run: () => {
       const id = activeTabId()
       if (id) closeTabSafe(id)
+    }
+  },
+  importData: {
+    title: 'Import Data into Table…',
+    run: () => {
+      const tab = useEditorStore.getState().tabs.find((t) => t.id === activeTabId())
+      if (tab?.kind === 'browse' && tab.connectionId && tab.browseTarget) {
+        useUiStore.getState().openImport({ connectionId: tab.connectionId, target: tab.browseTarget })
+      } else {
+        useUiStore
+          .getState()
+          .pushToast('info', 'Open a table tab first, or right-click a table in the explorer → Import Data…')
+      }
     }
   },
   settings: {
@@ -251,6 +265,7 @@ export function setupShortcuts(): Array<() => void> {
       else if (ui.savedOpen) ui.closeSaved()
       else if (ui.confirm) ui.dismissConfirm()
       else if (ui.settingsOpen) ui.closeSettings()
+      else if (ui.importDialog) ui.closeImport()
     }
   }
   window.addEventListener('keydown', onKeyDown)

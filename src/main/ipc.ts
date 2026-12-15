@@ -14,6 +14,8 @@ import type { TransactionService } from './services/TransactionService'
 import type { HistoryService, SavedQueriesService } from './services/HistoryService'
 import type { SettingsService } from './services/SettingsService'
 import type { UpdateService } from './services/UpdateService'
+import type { ImportService } from './services/ImportService'
+import type { ImportPreviewRequest, ImportRequest } from '@shared/models/importData'
 import { isReleaseUrl } from '@shared/models/updates'
 import { toQueryErrorInfo } from './database/errors'
 import type { IpcEnvelope } from '@shared/ipc/contract'
@@ -31,10 +33,11 @@ export interface AppServices {
   saved: SavedQueriesService
   settings: SettingsService
   updates: UpdateService
+  imports: ImportService
 }
 
 export function registerIpc(services: AppServices): void {
-  const { connections, queries, explorer, transactions, history, saved, settings, updates } = services
+  const { connections, queries, explorer, transactions, history, saved, settings, updates, imports } = services
 
   const handle = <TArgs extends unknown[], TResult>(
     channel: string,
@@ -58,6 +61,23 @@ export function registerIpc(services: AppServices): void {
     platform: process.platform,
     electron: process.versions.electron ?? ''
   }))
+
+  // -- import ---------------------------------------------------------------
+  handle(IPC.importPickFile, async () => {
+    const res = await dialog.showOpenDialog({
+      title: 'Import data',
+      properties: ['openFile'],
+      filters: [
+        { name: 'Data files', extensions: ['csv', 'tsv', 'txt', 'json', 'jsonl', 'ndjson'] },
+        { name: 'All files', extensions: ['*'] }
+      ]
+    })
+    if (res.canceled || res.filePaths.length === 0) return null
+    return imports.register(res.filePaths[0])
+  })
+  handle(IPC.importPreview, async (req: ImportPreviewRequest) => imports.preview(req))
+  handle(IPC.importRun, async (req: ImportRequest) => imports.run(req))
+  handle(IPC.importCancel, async (importId: string) => imports.cancel(importId))
 
   // -- updates ---------------------------------------------------------------
   handle(IPC.updatesState, async () => updates.getState())

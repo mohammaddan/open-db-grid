@@ -72,6 +72,17 @@ export interface DriverSession {
    */
   totalRows(sessionId: string): Promise<number | undefined>
 
+  /** Streams a CSV/JSON file into a table with COPY, all or nothing. */
+  importFile(
+    importId: string,
+    input: import('./postgresImport').CopyFileInput,
+    mode: 'append' | 'replace',
+    onProgress: (rows: number, bytesRead: number) => void
+  ): Promise<import('@shared/models/importData').ImportResult>
+
+  /** Stops a running import (the table is left unchanged). */
+  cancelImport(importId: string): Promise<void>
+
   /** Runs EXPLAIN (optionally ANALYZE) and returns the plan text lines. */
   explain(sql: string, analyze: boolean): Promise<ExplainResult>
 

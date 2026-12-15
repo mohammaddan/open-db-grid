@@ -76,6 +76,7 @@ src/
       errors.ts               # PG error → QueryErrorInfo (sqlstate/position/detail/hint)
       ssh.ts                  # ssh2 tunnel
       postgresExport.ts       # streaming CSV/TSV/JSON export
+      postgresImport.ts       # streaming CSV/JSON import via COPY FROM STDIN
       driverRegistry.ts
     services/                 # app services (one per domain)
     persistence/              # JsonStore, CredentialStore (safeStorage), secretCrypto
@@ -196,6 +197,13 @@ On first run, use the sidebar (**New Connection**, `Ctrl+Shift+N`) — host/port
 SSL, SSH tunnel, read-only flag, color, tags, group. Double-click a table in the explorer to
 browse its data; `Ctrl+Enter` executes SQL in the active tab.
 
+**Import data**: right-click a table in the explorer → **Import Data…** (or the command palette
+with a table tab open). CSV/TSV, JSON arrays and JSON Lines; the delimiter, header row and BOM
+are detected, columns are matched by name and can be remapped or skipped. Rows are streamed
+into the table with `COPY` in one transaction — if any row fails, nothing is added and the
+error names the file line and column. Inside an open transaction the import joins it. Imported
+ids move the table's sequence forward. About 1M rows in 2 s on a local server.
+
 **Settings** (`Ctrl+,`, the gear in the toolbar, or the command palette): editor font and tab
 size, rows per page and the "load more" row limit, SQL formatting with a live preview, safety
 confirmations, theme and updates. Changes apply immediately.
@@ -203,10 +211,10 @@ confirmations, theme and updates. Changes apply immediately.
 ## 9. Running the tests
 
 ```bash
-npm run test:unit                    # 142 unit tests (no external deps)
+npm run test:unit                    # 157 unit tests (no external deps)
 
 npm run db:up                        # dockerized PostgreSQL 16 on 127.0.0.1:54329
-npm run test:integration             # 67 tests against the real server
+npm run test:integration             # 81 tests against the real server
 npm run db:down
 
 npm test                             # everything (integration auto-skips if no DB,
@@ -215,7 +223,7 @@ npm test                             # everything (integration auto-skips if no 
 
 Integration coverage: connect/test, cursor paging (10k rows), cancellation, read-only enforcement
 *at the engine*, safe-edit save + transaction commit/rollback, row insert/delete, export
-correctness, catalog metadata, error `SQLSTATE` reporting, table-open and query-result
+correctness, import (100k typed rows, error lines, cancel, sequences, transactions), catalog metadata, error `SQLSTATE` reporting, table-open and query-result
 performance (background counts, connection-pool limits).
 
 Headless sanity check (CI): `xvfb-run -a electron scripts/full-app-check.js --no-sandbox` —
@@ -250,6 +258,8 @@ palette (`Ctrl+Shift+P`) lists every action with its binding.
 - SSH tunnels support password + key-file auth (no agent forwarding or 2FA prompts yet).
 - Query cancellation uses `pg_cancel_backend` (statement-level); `pg_terminate_backend` is not
   exposed.
+- Import loads UTF-8 CSV/TSV/JSON into an existing table (append or replace); no Excel files,
+  create-table-from-file or upsert yet.
 - Safe editing requires a single source table with a discoverable PK; CTEs/joins/aggregates/views
   render read-only with an explicit reason rather than being guessed.
 - Results are page-cached in the renderer (rows fetched so far, up to the limit in Settings →
@@ -271,10 +281,9 @@ palette (`Ctrl+Shift+P`) lists every action with its binding.
 2. **Table designer** (visual ALTER: columns/constraints/indexes) and a **schema diff** view.
 3. **Query profiler view** — EXPLAIN/EXPLAIN ANALYZE are implemented; add plan visualization
    (tree + cost bars).
-4. **Data import** (CSV/JSON → table) to mirror streaming export.
-5. **Keyboard-shortcut rebinding** in Settings (the registry abstraction is already in place).
-6. **Connection color/tag-driven chrome** — e.g. auto-tint the whole window frame for
+4. **Keyboard-shortcut rebinding** in Settings (the registry abstraction is already in place).
+5. **Connection color/tag-driven chrome** — e.g. auto-tint the whole window frame for
    production-tagged connections.
-7. **Multi-statement "Run as one transaction" toggle** and savepoints per script block.
-8. **macOS and Windows packages** (signed), using the same auto-update pipeline.
-9. **Keyset paging** for deep pages of huge tables.
+6. **Multi-statement "Run as one transaction" toggle** and savepoints per script block.
+7. **macOS and Windows packages** (signed), using the same auto-update pipeline.
+8. **Keyset paging** for deep pages of huge tables.

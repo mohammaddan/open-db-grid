@@ -25,11 +25,19 @@ export interface PromptRequest {
   onConfirm: (value: string) => void
 }
 
+export interface ImportDialogRequest {
+  connectionId: string
+  target: { schema: string; table: string }
+}
+
 interface UiState {
   paletteOpen: boolean
   historyOpen: boolean
   savedOpen: boolean
   settingsOpen: boolean
+  importDialog: ImportDialogRequest | null
+  /** an import is running: the dialog must stay open */
+  importBusy: boolean
   confirm: ConfirmRequest | null
   prompt: PromptRequest | null
   toasts: Toast[]
@@ -45,6 +53,9 @@ interface UiState {
   closeSaved: () => void
   openSettings: () => void
   closeSettings: () => void
+  openImport: (req: ImportDialogRequest) => void
+  closeImport: () => void
+  setImportBusy: (busy: boolean) => void
   requestConfirm: (req: ConfirmRequest) => void
   dismissConfirm: () => void
   requestPrompt: (req: PromptRequest) => void
@@ -60,6 +71,8 @@ export const useUiStore = create<UiState>((set) => ({
   historyOpen: false,
   savedOpen: false,
   settingsOpen: false,
+  importDialog: null,
+  importBusy: false,
   confirm: null,
   prompt: null,
   toasts: [],
@@ -75,6 +88,9 @@ export const useUiStore = create<UiState>((set) => ({
   closeSaved: () => set({ savedOpen: false }),
   openSettings: () => set({ settingsOpen: true, paletteOpen: false }),
   closeSettings: () => set({ settingsOpen: false }),
+  openImport: (req) => set({ importDialog: req, paletteOpen: false }),
+  closeImport: () => set((s) => (s.importBusy ? {} : { importDialog: null })),
+  setImportBusy: (busy) => set({ importBusy: busy }),
   requestConfirm: (req) => set({ confirm: req }),
   dismissConfirm: () => set({ confirm: null }),
   requestPrompt: (req) => set({ prompt: req }),

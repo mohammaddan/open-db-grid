@@ -29,6 +29,7 @@ import type { ExplorerNode, TableSearchResult } from '@shared/models/explorer'
 import { useExplorerStore } from '@renderer/state/explorer'
 import { useConnectionsStore } from '@renderer/state/connections'
 import { useEditorStore } from '@renderer/state/editor'
+import { useUiStore } from '@renderer/state/ui'
 import { useContextMenu, ContextMenuView, type ContextMenuItem } from './ContextMenu'
 
 const ICONS: Record<string, JSX.Element> = {
@@ -311,6 +312,18 @@ export function ExplorerPanel(): JSX.Element {
                         label: 'View Structure',
                         action: () => void openStructure(activeConnectionId, { schema: t.schema, table: t.name })
                       },
+                      ...(canImport(activeConnectionId) && (!t.kind || t.kind === 'table')
+                        ? [
+                            {
+                              label: 'Import Data…',
+                              action: () =>
+                                useUiStore.getState().openImport({
+                                  connectionId: activeConnectionId,
+                                  target: { schema: t.schema, table: t.name }
+                                })
+                            }
+                          ]
+                        : []),
                       {
                         label: 'Copy Name',
                         action: () => void navigator.clipboard.writeText(t.name)
@@ -388,7 +401,15 @@ function ExplorerNodeRow(props: {
               action: () => {
                 void openStructure(connId, target)
               }
-            }
+            },
+            ...(node.kind === 'table' && canImport(connId)
+              ? [
+                  {
+                    label: 'Import Data…',
+                    action: () => useUiStore.getState().openImport({ connectionId: connId, target })
+                  }
+                ]
+              : [])
           ]
         : []),
       {
@@ -440,4 +461,11 @@ function ExplorerNodeRow(props: {
       {menu && <ContextMenuView menu={menu} onClose={() => setMenu(null)} />}
     </>
   )
+}
+
+/** import is offered on writable connections only */
+function canImport(connectionId: string | null): boolean {
+  if (!connectionId) return false
+  const conn = useConnectionsStore.getState().connections.find((c) => c.id === connectionId)
+  return Boolean(conn) && conn?.accessMode !== 'read-only'
 }

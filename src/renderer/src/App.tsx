@@ -14,6 +14,7 @@ import { SavedQueriesPanel } from './components/SavedQueriesPanel'
 import { ConnectionFormDialog } from './components/ConnectionFormDialog'
 import { Toasts } from './components/Toasts'
 import { SettingsDialog } from './components/SettingsDialog'
+import { ImportDialog } from './components/ImportDialog'
 import { useConnectionsStore } from './state/connections'
 import { useSettingsStore } from './state/settings'
 import { useUpdatesStore } from './state/updates'
@@ -73,6 +74,7 @@ export function App(): JSX.Element {
       <SavedQueriesPanel />
       <ConnectionFormDialog />
       <SettingsDialog />
+      <ImportDialog />
       <ConfirmDialog />
       <PromptDialog />
       <Toasts />

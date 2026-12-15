@@ -18,7 +18,8 @@ import {
   Eye,
   Bookmark,
   ShieldCheck,
-  Settings
+  Settings,
+  Upload
 } from 'lucide-react'
 import { useSettingsStore } from '@renderer/state/settings'
 import { AVAILABLE_THEMES } from '@shared/models/settings'
@@ -40,6 +41,7 @@ const PALETTE_ACTIONS: ActionId[] = [
   'closeTab',
   'palette',
   'searchConnections',
+  'importData',
   'settings'
 ]
 
@@ -59,6 +61,7 @@ const ACTION_ICONS: Record<string, ReactNode> = {
   explainAnalyze: <Eye size={14} />,
   closeTab: <X size={14} />,
   settings: <Settings size={14} />,
+  importData: <Upload size={14} />,
   palette: <Terminal size={14} />,
   searchConnections: <Search size={14} />
 }

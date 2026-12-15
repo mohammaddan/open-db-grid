@@ -11,6 +11,7 @@ import type { ExplorerChildrenRequest, BrowseTarget } from '@shared/models/explo
 import type { SafeEditPlan, RowChanges } from '@shared/models/explorer'
 import type { AppSettings, SettingsPatch } from '@shared/models/settings'
 import type { UpdateState } from '@shared/models/updates'
+import type { ImportPreviewRequest, ImportProgress, ImportRequest } from '@shared/models/importData'
 import type { SavedQuery } from '@shared/models/history'
 
 /**
@@ -100,6 +101,19 @@ const api: RendererApi = {
   settings: {
     get: () => call(IPC.settingsGet),
     set: (patch: SettingsPatch) => call(IPC.settingsSet, patch)
+  },
+  import: {
+    pickFile: () => call(IPC.importPickFile),
+    preview: (req: ImportPreviewRequest) => call(IPC.importPreview, req),
+    run: (req: ImportRequest) => call(IPC.importRun, req),
+    cancel: (importId: string) => call(IPC.importCancel, importId),
+    onProgress: (callback: (p: ImportProgress) => void) => {
+      const handler = (_: unknown, p: ImportProgress): void => callback(p)
+      ipcRenderer.on(IPC.importProgress, handler)
+      return () => {
+        ipcRenderer.removeListener(IPC.importProgress, handler)
+      }
+    }
   },
   updates: {
     state: () => call(IPC.updatesState),

@@ -3,6 +3,7 @@ import type { IpcChannel } from './channels'
 import type { DbConnection, ConnectionGroup, ConnectionSaveRequest, ConnectionTestRequest, ConnectionTestResult, OpenConnectionInfo } from '../models/connection'
 import type { AppSettings, SettingsPatch } from '../models/settings'
 import type { UpdateState } from '../models/updates'
+import type { ImportFile, ImportPreview, ImportPreviewRequest, ImportProgress, ImportRequest, ImportResult } from '../models/importData'
 import type { ExecuteRequest, ExecuteResult, ExplainRequest, ExplainResult, QueryPage, QueryErrorInfo, CancelResult, ExportRequest, ExportResult, RelationForeignKey } from '../models/result'
 import type {
   ExplorerNode,
@@ -125,6 +126,14 @@ export interface RendererApi {
   settings: {
     get: () => Promise<AppSettings>
     set: (patch: SettingsPatch) => Promise<AppSettings>
+  }
+  import: {
+    /** open dialog; null when cancelled */
+    pickFile: () => Promise<ImportFile | null>
+    preview: (req: ImportPreviewRequest) => Promise<ImportPreview>
+    run: (req: ImportRequest) => Promise<ImportResult>
+    cancel: (importId: string) => Promise<void>
+    onProgress: (callback: (p: ImportProgress) => void) => () => void
   }
   updates: {
     state: () => Promise<UpdateState>
