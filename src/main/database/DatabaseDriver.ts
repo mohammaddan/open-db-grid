@@ -60,7 +60,7 @@ export interface DriverSession {
   /** Fetches a page from an open cursor session. */
   fetchPage(sessionId: string, pageSize?: number, pageNumber?: number): Promise<QueryPage>
 
-  /** Cancels an in-flight execution (driver-specific: pg_cancel_backend). */
+  /** Cancels an in-flight execution (driver-specific: CancelRequest for PostgreSQL). */
   cancel(sessionId: string): Promise<CancelResult>
 
   /** Releases a cursor session and its dedicated connection. */

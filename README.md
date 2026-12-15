@@ -54,7 +54,7 @@ Key decisions:
   (`DECLARE … CURSOR` + `FETCH FORWARD n`), each fetch on a short checkout from the pool. Cursor
   sessions idle-timer out and are re-`DECLARE`d on demand, so a half-scrolled million-row result
   never pins a connection or holds snapshots open.
-- **Cancellation stays inside the driver:** `pg_cancel_backend(pid)` is issued on a side connection
+- **Cancellation stays inside the driver:** a protocol `CancelRequest` is sent outside the pool
   by the Postgres driver; the service layer just calls `cancel(sessionKey)`.
 - **SQL classification is ergonomics, not security.** UI pre-flight blocking is a convenience; the
   real read-only guarantee is the *engine* connection setting (see §5).
@@ -126,8 +126,10 @@ compose.yaml
   SELECT/`RETURNING` results stream through a **server-side cursor** (first page ~500 rows, more
   on demand — a million-row query never loads into memory and the UI stays interactive).
   DML/DDL run directly and report `rowsAffected`.
-- **Cancel:** driver runs `SELECT pg_cancel_backend(pid)` over a side connection; the running
-  fetch aborts with SQLSTATE `57014` and the pool stays usable.
+- **Cancel:** driver sends the protocol's `CancelRequest`, which takes no connection slot and so
+  works on a full server; the running fetch aborts with SQLSTATE `57014` and the pool stays usable.
+- **Disconnect:** running queries are cancelled and every connection is closed; a reconnect waits
+  for that, so one saved connection never holds more than *pool size* server connections.
 - **Errors:** PG fields (`SQLSTATE`, `position`, `detail`, `hint`, `context`) are surfaced in the
   result pane; `position` is underlined in the editor.
 
@@ -267,7 +269,7 @@ palette (`Ctrl+Shift+P`) lists every action with its binding.
 
 - PostgreSQL only today; MySQL/SQLite/MSSQL await a driver implementation (interface is ready).
 - SSH tunnels support password + key-file auth (no agent forwarding or 2FA prompts yet).
-- Query cancellation uses `pg_cancel_backend` (statement-level); `pg_terminate_backend` is not
+- Query cancellation is statement-level; `pg_terminate_backend` is not
   exposed.
 - Import loads UTF-8 CSV/TSV/JSON into an existing table (append or replace); no Excel files,
   create-table-from-file or upsert yet.

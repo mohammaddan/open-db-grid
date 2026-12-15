@@ -23,6 +23,9 @@ export class ConnectionService {
   /** in-flight connects, so concurrent callers share one session instead of racing */
   private connecting = new Map<string, Promise<OpenConnectionInfo>>()
 
+  /** sessions being closed: a reconnect waits, so two pools never add up */
+  private closing = new Map<string, Promise<void>>()
+
   constructor(
     private readonly store: JsonStore<AppData>,
     private readonly credentials: CredentialStoreLike
@@ -164,6 +167,7 @@ export class ConnectionService {
   }
 
   private async doConnect(id: string): Promise<OpenConnectionInfo> {
+    await this.closing.get(id)
     const conn = this.get(id)
     if (!conn) throw new DatabaseError({ message: 'Connection not found.' })
 
@@ -235,10 +239,23 @@ export class ConnectionService {
   }
 
   private async closeSession(id: string): Promise<void> {
+    // a connect still under way would otherwise leave its session open
+    await this.connecting.get(id)?.catch(() => undefined)
     const entry = this.sessions.get(id)
-    if (!entry) return
+    if (!entry) return this.closing.get(id)
     this.sessions.delete(id)
-    await entry.session.dispose()
+    const closing = entry.session
+      .dispose()
+      .catch(() => undefined)
+      .finally(() => this.closing.delete(id))
+    this.closing.set(id, closing)
+    await closing
+  }
+
+  /** closes every open session (app exit) */
+  async closeAll(): Promise<void> {
+    const ids = new Set([...this.sessions.keys(), ...this.closing.keys()])
+    await Promise.all([...ids].map((id) => this.closeSession(id)))
   }
 
   async touch(id: string): Promise<void> {

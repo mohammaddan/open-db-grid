@@ -7,7 +7,7 @@
 // user transaction they depend on ends, because an open cursor pins a
 // snapshot (xmin horizon) and would block VACUUM on the server.
 //
-// Cancellation (pg_cancel_backend on a dedicated control client) and all other
+// Cancellation (protocol CancelRequest, see postgresCancel.ts) and all other
 // PostgreSQL specifics stay inside this module — services only see the
 // DriverSession interface.
 //
@@ -16,7 +16,7 @@
 // is a UX aid only (friendly messages, confirm dialogs) — never a security
 // boundary.
 
-import { Pool, Client, types as pgTypes, type PoolClient } from 'pg'
+import { Pool, types as pgTypes, type PoolClient } from 'pg'
 import { randomUUID } from 'node:crypto'
 import type { DbConnection } from '@shared/models/connection'
 import type {
@@ -65,6 +65,7 @@ import {
   foreignKeysForRelations
 } from './metadata'
 import { streamExport } from './postgresExport'
+import { cancelRunningQuery } from './postgresCancel'
 import { copyFileIntoTable, type CopyFileInput } from './postgresImport'
 import { quoteIdent } from '@shared/import/parse'
 import { formatPlanText, parsePlanJson } from '@shared/plan/plan'
@@ -73,7 +74,20 @@ import { buildPgSsl, mapResultKind } from './postgresHelpers'
 import { buildBrowseSql, type FilterCondition } from '@shared/sql/filters'
 import type { DriverSession } from './DatabaseDriver'
 
+/**
+ * A connection taken for one piece of work. Who gives it back is settled when
+ * it is taken: a transaction may begin or end while the work runs.
+ */
+interface Lease {
+  client: PoolClient
+  /** false: borrowed from the open user transaction, release() leaves it alone */
+  owned: boolean
+  /** safe to call twice; `broken` closes the connection instead of reusing it */
+  release(broken?: boolean): void
+}
+
 interface CursorSession {
+  lease: Lease
   client: PoolClient
   cursorName: string
   sql: string
@@ -97,8 +111,8 @@ interface ClosedSession {
 
 interface CountJob {
   promise: Promise<number | undefined>
-  /** backend running the count, for cancellation */
-  pid?: number
+  /** connection running the count, for cancellation */
+  client?: PoolClient
   cancelled: boolean
 }
 
@@ -117,14 +131,19 @@ const QUERY_COUNT_TIMEOUT_MS = 3_000
 /** pool connections always left free of result cursors (counts, browse, explorer) */
 const CURSOR_POOL_RESERVE = 2
 const CURSOR_SWEEP_INTERVAL_MS = 30_000
+/** disconnecting never waits longer than this for the server */
+const DISPOSE_TIMEOUT_MS = 3_000
+/** SQLSTATE too_many_connections: "sorry, too many clients already" */
+const TOO_MANY_CONNECTIONS = '53300'
+const FULL_SERVER_RETRY_MS = 200
 
 interface ImportRun {
   controller: AbortController
   /** copy: abort the stream; statement: cancel the backend; prepare/finish: only the flag */
   phase: 'prepare' | 'statement' | 'copy' | 'finish'
   cancelled: boolean
-  pid?: number
-  /** a pg_cancel_backend in flight: wait for it before the next statement */
+  client?: PoolClient
+  /** a cancel request in flight: wait for it before the next statement */
   cancelling?: Promise<unknown>
 }
 
@@ -144,9 +163,12 @@ export class PostgresDriverSession implements DriverSession {
   private countJobs = new Map<string, CountJob>()
   /** running imports, by import id */
   private imports = new Map<string, ImportRun>()
-  private inFlight = new Map<string, { client: PoolClient; pid: number }>()
-  private controlClient: Client | null = null
-  private txnClient: PoolClient | null = null
+  private inFlight = new Map<string, PoolClient>()
+  /** every connection currently taken from the pool, so disconnecting can close them */
+  private leases = new Set<Lease>()
+  private txnLease: Lease | null = null
+  /** a BEGIN on its way: a second one must not take another connection */
+  private beginning = false
   private txnStartedAt: number | null = null
   private metadataCache = new Map<string, { nodes: ExplorerNode[]; ts: number }>()
   private sweeper?: NodeJS.Timeout
@@ -184,6 +206,13 @@ export class PostgresDriverSession implements DriverSession {
       types: RAW_TEMPORAL_TYPES
     })
 
+    // A connection the server drops must not take the app down: queries on it
+    // fail by themselves and the pool replaces it.
+    this.pool.on('error', () => undefined)
+    this.pool.on('connect', (client) => {
+      client.on('error', () => undefined)
+    })
+
     // Second, independent engine-level guarantee for read-only connections:
     // every pooled client runs SET default_transaction_read_only = on when it
     // connects (the startup option above already covers new sessions).
@@ -208,6 +237,60 @@ export class PostgresDriverSession implements DriverSession {
     } catch (err) {
       return { ok: false, error: toQueryErrorInfo(err), latencyMs: Date.now() - start }
     }
+  }
+
+  // -------------------------------------------------------------------------
+  // Connections
+  // -------------------------------------------------------------------------
+
+  private get txnClient(): PoolClient | null {
+    return this.txnLease?.client ?? null
+  }
+
+  /** the user transaction's connection when one is open, a pooled one otherwise */
+  private async checkout(): Promise<Lease> {
+    if (this.txnLease) return { client: this.txnLease.client, owned: false, release: () => undefined }
+    return this.takePooled()
+  }
+
+  private async takePooled(): Promise<Lease> {
+    const client = await this.connectPooled()
+    if (this.disposed) {
+      client.release(true)
+      throw new DatabaseError({ message: 'The connection was closed.' })
+    }
+    const lease: Lease = {
+      client,
+      owned: true,
+      release: (broken) => {
+        if (!this.leases.delete(lease)) return
+        client.release(broken ? true : undefined)
+      }
+    }
+    this.leases.add(lease)
+    return lease
+  }
+
+  /**
+   * A full server refuses new connections. While this session still holds some,
+   * wait for one of those instead of failing.
+   */
+  private async connectPooled(): Promise<PoolClient> {
+    const deadline = Date.now() + (this.conn.config.connectTimeoutMs || 10_000)
+    for (;;) {
+      try {
+        return await this.pool.connect()
+      } catch (err) {
+        const full = (err as { code?: string }).code === TOO_MANY_CONNECTIONS
+        if (!full || this.disposed || this.pool.totalCount === 0 || Date.now() >= deadline) throw err
+        await this.evictCursors(Infinity)
+        await new Promise((resolve) => setTimeout(resolve, FULL_SERVER_RETRY_MS))
+      }
+    }
+  }
+
+  private cancelOn(client: PoolClient): Promise<void> {
+    return cancelRunningQuery(client, this.pool.options.host ?? 'localhost', this.pool.options.port ?? 5432)
   }
 
   // -------------------------------------------------------------------------
@@ -284,9 +367,9 @@ export class PostgresDriverSession implements DriverSession {
     sessionKey?: string
   ): Promise<ExecuteResult> {
     const runKey = sessionKey ?? randomUUID()
-    const client = this.txnClient ?? (await this.pool.connect())
-    const pid = await this.backendPid(client)
-    this.inFlight.set(runKey, { client, pid })
+    const lease = await this.checkout()
+    const client = lease.client
+    this.inFlight.set(runKey, client)
     try {
       const res = await client.query(sql)
       this.browseCounts.clear() // DML/DDL may change table row counts
@@ -319,7 +402,7 @@ export class PostgresDriverSession implements DriverSession {
       throw toQueryErrorInfo(err)
     } finally {
       this.inFlight.delete(runKey)
-      if (!this.txnClient) client.release()
+      lease.release()
     }
   }
 
@@ -369,12 +452,7 @@ export class PostgresDriverSession implements DriverSession {
     await session.client.query(`CLOSE "${session.cursorName}"`).catch(() => undefined)
     if (!session.onTxnClient) {
       // dedicated client: release the snapshot transaction and the client
-      try {
-        await session.client.query('ROLLBACK')
-      } catch {
-        /* ignore */
-      }
-      session.client.release()
+      await this.rollbackAndRelease(session.lease)
     }
     // txn-bound cursors share the user transaction's client; the client stays
     // under transaction control (commit/rollback will release it)
@@ -398,54 +476,24 @@ export class PostgresDriverSession implements DriverSession {
   // -------------------------------------------------------------------------
 
   async cancel(sessionId: string): Promise<CancelResult> {
-    const entry = this.inFlight.get(sessionId)
-    if (!entry) return { canceled: false, message: 'No running query for this session.' }
+    const client = this.inFlight.get(sessionId)
+    if (!client) return { canceled: false, message: 'No running query for this session.' }
     try {
-      const control = await this.ensureControl()
-      const res = await control.query<{ pg_cancel_backend: boolean }>(
-        'SELECT pg_cancel_backend($1) AS pg_cancel_backend',
-        [entry.pid]
-      )
-      const canceled = res.rows[0]?.pg_cancel_backend ?? false
-      return {
-        canceled,
-        message: canceled
-          ? 'Cancellation request sent to the server.'
-          : 'The query finished before cancellation could be requested.'
-      }
+      await this.cancelOn(client)
+      return { canceled: true, message: 'Cancellation request sent to the server.' }
     } catch (err) {
       return { canceled: false, message: `Could not cancel: ${toQueryErrorInfo(err).message}` }
     }
   }
 
-  private async ensureControl(): Promise<Client> {
-    if (!this.controlClient) {
-      this.controlClient = new Client({
-        host: this.pool.options.host,
-        port: this.pool.options.port,
-        database: this.pool.options.database,
-        user: this.pool.options.user,
-        password: this.pool.options.password,
-        ssl: this.pool.options.ssl,
-        connectionTimeoutMillis: 15_000
-      })
-      await this.controlClient.connect()
-    }
-    return this.controlClient
-  }
-
-  private async backendPid(client: PoolClient | Client): Promise<number> {
-    const res = await client.query<{ pid: number }>('SELECT pg_backend_pid() AS pid')
-    return res.rows[0]?.pid ?? 0
-  }
-
-  private async safeReleaseAfterOpen(client: PoolClient): Promise<void> {
+  /** ends a connection's own transaction and gives it back */
+  private async rollbackAndRelease(lease: Lease): Promise<void> {
     try {
-      await client.query('ROLLBACK')
+      await lease.client.query('ROLLBACK')
+      lease.release()
     } catch {
-      /* ignore */
+      lease.release(true)
     }
-    client.release()
   }
 
   // -------------------------------------------------------------------------
@@ -455,14 +503,14 @@ export class PostgresDriverSession implements DriverSession {
   async explain(sql: string, analyze: boolean): Promise<ExplainResult> {
     const startedAt = Date.now()
     const body = analyze ? 'EXPLAIN (ANALYZE, BUFFERS, FORMAT JSON)' : 'EXPLAIN (FORMAT JSON)'
-    const client = this.txnClient ?? (await this.pool.connect())
-    const pid = await this.backendPid(client)
+    const lease = await this.checkout()
+    const client = lease.client
     const key = randomUUID()
-    this.inFlight.set(key, { client, pid })
+    this.inFlight.set(key, client)
     // EXPLAIN ANALYZE really executes the statement: undo it afterwards so
     // profiling an UPDATE/DELETE never changes data (a savepoint inside the
     // user's own transaction, a throwaway transaction otherwise)
-    const inUserTxn = this.txnClient !== null
+    const inUserTxn = !lease.owned
     const guard = analyze ? (inUserTxn ? 'SAVEPOINT dbg_explain' : 'BEGIN') : null
     const undo = inUserTxn ? 'ROLLBACK TO SAVEPOINT dbg_explain' : 'ROLLBACK'
     try {
@@ -479,7 +527,7 @@ export class PostgresDriverSession implements DriverSession {
         if (inUserTxn) await client.query('RELEASE SAVEPOINT dbg_explain').catch(() => undefined)
       }
       this.inFlight.delete(key)
-      if (!inUserTxn) client.release()
+      lease.release()
     }
   }
 
@@ -498,7 +546,8 @@ export class PostgresDriverSession implements DriverSession {
     // the live cursor may already be partially consumed by interactive paging
     // (or auto-closed when the result fit the first page). Reopening from the
     // stored SQL guarantees the exported file contains every row.
-    const client = await this.pool.connect()
+    const lease = await this.takePooled()
+    const client = lease.client
     const cursorName = `exp_${req.sessionId.replace(/-/g, '')}`
     try {
       await client.query('BEGIN READ ONLY')
@@ -515,8 +564,7 @@ export class PostgresDriverSession implements DriverSession {
         req
       )
     } finally {
-      await client.query('ROLLBACK').catch(() => undefined)
-      client.release()
+      await this.rollbackAndRelease(lease)
     }
   }
 // -------------------------------------------------------------------------
@@ -529,20 +577,24 @@ export class PostgresDriverSession implements DriverSession {
     pageSize: number,
     startedAt: number
   ): Promise<QueryPage> {
+    // a key used again (the statements of a script share one) replaces its
+    // result: let go of the old cursor first, nothing could reach it later
+    await this.closeSession(sessionId)
     // a new result cursor never takes the pool's last free connections
     if (!this.txnClient) await this.evictCursors()
-    const client = this.txnClient ?? (await this.pool.connect())
+    const lease = await this.checkout()
+    const client = lease.client
     const cursorName = `cur_${sessionId.replace(/-/g, '')}`
     const declare = `DECLARE "${cursorName}" SCROLL CURSOR FOR `
-    const pid = await this.backendPid(client)
-    this.inFlight.set(sessionId, { client, pid })
+    this.inFlight.set(sessionId, client)
     try {
-      if (!this.txnClient) await client.query('BEGIN READ ONLY')
+      if (lease.owned) await client.query('BEGIN READ ONLY')
       await client.query(declare + sql)
       const fetched = await this.fetchRows(client, cursorName, pageSize)
       const columns = this.columnsFromRes(fetched)
 
       const session: CursorSession = {
+        lease,
         client,
         cursorName,
         sql,
@@ -551,9 +603,13 @@ export class PostgresDriverSession implements DriverSession {
         lastAccessAt: Date.now(),
         closed: false,
         fetched: 0,
-        onTxnClient: this.txnClient !== null
+        onTxnClient: !lease.owned
       }
+      // two runs under one key at the same time: the later one wins
+      await this.releaseCursor(sessionId)
       this.cursors.set(sessionId, session)
+      // queries opened side by side can overshoot the limit together
+      if (lease.owned) void this.evictCursors(0)
 
       const rows = fetched.rows.map((r, i) => ({
         __rowId: i + 1,
@@ -572,7 +628,8 @@ export class PostgresDriverSession implements DriverSession {
       }
       return { columns, rows, hasMore, fetched: rows.length, totalRows }
     } catch (err) {
-      await this.safeReleaseAfterOpen(client)
+      // inside the user's transaction the failure is theirs to roll back
+      if (lease.owned) await this.rollbackAndRelease(lease)
       // positions count the DECLARE prefix; report them against the user's SQL
       throw shiftPosition(toQueryErrorInfo(err), declare.length)
     } finally {
@@ -588,7 +645,8 @@ export class PostgresDriverSession implements DriverSession {
       // a page number, or "load more" after the cursor was released: re-run with OFFSET
       if (closed && (pageNumber !== undefined || closed.fetched !== undefined)) {
         const offset = pageNumber !== undefined ? (pageNumber - 1) * n : (closed.fetched ?? 0)
-        const client = this.txnClient ?? (await this.pool.connect())
+        const lease = await this.checkout()
+        const client = lease.client
         try {
           const res = await client.query(
             `SELECT * FROM (${closed.sql.trim().replace(/;+\s*$/, '')}) AS _paged_sub LIMIT ${n} OFFSET ${offset}`
@@ -607,7 +665,7 @@ export class PostgresDriverSession implements DriverSession {
             totalRows
           }
         } finally {
-          if (!this.txnClient) client.release()
+          lease.release()
         }
       }
       throw new DatabaseError({
@@ -615,8 +673,7 @@ export class PostgresDriverSession implements DriverSession {
         code: 'EFORGE_SESSION_GONE'
       })
     }
-    const pid = await this.backendPid(session.client)
-    this.inFlight.set(sessionId, { client: session.client, pid })
+    this.inFlight.set(sessionId, session.client)
     try {
       let rows: ResultRow[]
       let offset: number
@@ -671,8 +728,10 @@ export class PostgresDriverSession implements DriverSession {
     job.promise = (async () => {
       // never queue behind busy cursors for a number nobody is waiting on
       if (!this.poolHasFreeConnection()) return undefined
-      const total = await this.countQueryRows(sql, QUERY_COUNT_TIMEOUT_MS, (pid) => {
-        job.pid = pid
+      const total = await this.countQueryRows(sql, QUERY_COUNT_TIMEOUT_MS, (client) => {
+        // closed before the count got its connection: don't start it
+        if (client && job.cancelled) throw new Error('count cancelled')
+        job.client = client
       })
       if (job.cancelled) return undefined
       const open = this.cursors.get(sessionId)
@@ -693,10 +752,9 @@ export class PostgresDriverSession implements DriverSession {
     if (!job) return
     job.cancelled = true
     this.countJobs.delete(sessionId)
-    if (job.pid === undefined) return
+    if (!job.client) return
     try {
-      const control = await this.ensureControl()
-      await control.query('SELECT pg_cancel_backend($1)', [job.pid])
+      await this.cancelOn(job.client)
     } catch {
       /* the count ends at its own timeout */
     }
@@ -716,12 +774,12 @@ export class PostgresDriverSession implements DriverSession {
    * recently used ones. Their results stay usable: paging and "load more"
    * re-run the query from where it stopped.
    */
-  private async evictCursors(): Promise<void> {
+  private async evictCursors(incoming = 1): Promise<void> {
     const pooled = [...this.cursors.entries()]
       .filter(([id, c]) => !c.closed && !c.onTxnClient && !this.inFlight.has(id))
       .sort((a, b) => a[1].lastAccessAt - b[1].lastAccessAt)
     const open = [...this.cursors.values()].filter((c) => !c.closed && !c.onTxnClient).length
-    let excess = open + 1 - this.cursorLimit()
+    let excess = open + incoming - this.cursorLimit()
     for (const [id] of pooled) {
       if (excess <= 0) break
       await this.releaseCursor(id).catch(() => undefined)
@@ -733,14 +791,15 @@ export class PostgresDriverSession implements DriverSession {
   private async countQueryRows(
     sql: string,
     timeoutMs = 3000,
-    onBackend?: (pid: number) => void
+    onConnection?: (client: PoolClient | undefined) => void
   ): Promise<number | undefined> {
     try {
       const cleanSql = sql.trim().replace(/;+\s*$/, '')
       const countSql = `SELECT count(*)::text AS total FROM (${cleanSql}) AS _total_count_sub`
-      const client = await this.pool.connect()
+      const lease = await this.takePooled()
+      const client = lease.client
       try {
-        if (onBackend) onBackend(await this.backendPid(client))
+        onConnection?.(client)
         // SET LOCAL: the timeout ends with this transaction instead of
         // overwriting the connection's own statement_timeout
         await client.query('BEGIN READ ONLY')
@@ -749,8 +808,9 @@ export class PostgresDriverSession implements DriverSession {
         const total = Number(res.rows[0]?.total)
         return Number.isFinite(total) ? total : undefined
       } finally {
-        await client.query('ROLLBACK').catch(() => {})
-        client.release()
+        // the connection goes back to other work: no cancel may reach it now
+        onConnection?.(undefined)
+        await this.rollbackAndRelease(lease)
       }
     } catch {
       return undefined
@@ -759,7 +819,8 @@ export class PostgresDriverSession implements DriverSession {
 
   /** planner statistics: cheap, approximate; undefined when never analyzed */
   private async estimateTableRows(schema: string, table: string): Promise<number | undefined> {
-    const client = await this.pool.connect()
+    const lease = await this.takePooled()
+    const client = lease.client
     try {
       const res = await client.query<{ n: string | null }>(
         `SELECT CASE WHEN c.reltuples < 0 THEN NULL ELSE c.reltuples::bigint::text END AS n
@@ -772,7 +833,7 @@ export class PostgresDriverSession implements DriverSession {
     } catch {
       return undefined
     } finally {
-      client.release()
+      lease.release()
     }
   }
 
@@ -821,17 +882,22 @@ export class PostgresDriverSession implements DriverSession {
 
   /** `sql` lets an editor BEGIN keep its options (e.g. ISOLATION LEVEL). */
   async begin(sql = 'BEGIN'): Promise<void> {
-    if (this.txnClient) throw new DatabaseError({ message: 'A transaction is already open.' })
-    const client = await this.pool.connect()
+    if (this.txnLease || this.beginning) throw new DatabaseError({ message: 'A transaction is already open.' })
+    this.beginning = true
     try {
-      // Read-only connections get an explicitly read-only transaction: useful
-      // for stable-snapshot reads; the engine still rejects every write.
-      await client.query(this.readOnly ? 'BEGIN READ ONLY' : sql)
-      this.txnClient = client
+      const lease = await this.takePooled()
+      try {
+        // Read-only connections get an explicitly read-only transaction: useful
+        // for stable-snapshot reads; the engine still rejects every write.
+        await lease.client.query(this.readOnly ? 'BEGIN READ ONLY' : sql)
+      } catch (err) {
+        lease.release()
+        throw toQueryErrorInfo(err)
+      }
+      this.txnLease = lease
       this.txnStartedAt = Date.now()
-    } catch (err) {
-      client.release()
-      throw toQueryErrorInfo(err)
+    } finally {
+      this.beginning = false
     }
   }
 
@@ -857,18 +923,18 @@ export class PostgresDriverSession implements DriverSession {
 
   /** Ends the user transaction with `sql`; returns the server's command tag. */
   private async endTxn(sql: string): Promise<string | undefined> {
-    if (!this.txnClient) throw new DatabaseError({ message: 'No transaction is open.' })
-    const client = this.txnClient
-    this.txnClient = null
+    if (!this.txnLease) throw new DatabaseError({ message: 'No transaction is open.' })
+    const lease = this.txnLease
+    this.txnLease = null
     this.txnStartedAt = null
     await this.closeTxnBoundCursors()
     try {
-      const res = await client.query(sql)
-      client.release()
+      const res = await lease.client.query(sql)
       return res.command || undefined
     } catch (err) {
-      client.release()
       throw toQueryErrorInfo(err)
+    } finally {
+      lease.release()
     }
   }
 
@@ -923,8 +989,9 @@ export class PostgresDriverSession implements DriverSession {
 
     // One unit of work: all of it lands or none of it does. Inside the user's
     // own transaction a savepoint keeps a failed save from aborting it.
-    const inUserTxn = this.txnClient !== null
-    const client = this.txnClient ?? (await this.pool.connect())
+    const lease = await this.checkout()
+    const client = lease.client
+    const inUserTxn = !lease.owned
     try {
       await client.query(inUserTxn ? 'SAVEPOINT odg_save_changes' : 'BEGIN')
       try {
@@ -1006,7 +1073,7 @@ export class PostgresDriverSession implements DriverSession {
         firstError: toQueryErrorInfo(err)
       }
     } finally {
-      if (!inUserTxn) client.release()
+      lease.release()
     }
 
     return { updated, inserted, deleted, skipped, insertedRows, executedStatements }
@@ -1022,7 +1089,8 @@ export class PostgresDriverSession implements DriverSession {
     if (!forceRefresh && cached && Date.now() - cached.ts < METADATA_TTL_MS) {
       return cached.nodes
     }
-    const client = this.txnClient ?? (await this.pool.connect())
+    const lease = await this.checkout()
+    const client = lease.client
     try {
       const nodes = await explorePostgres(client, source)
       this.metadataCache.set(key, { nodes, ts: Date.now() })
@@ -1030,17 +1098,18 @@ export class PostgresDriverSession implements DriverSession {
     } catch (err) {
       throw toQueryErrorInfo(err)
     } finally {
-      if (!this.txnClient) client.release()
+      lease.release()
     }
   }
 async tableColumns(schema: string, table: string): Promise<TableColumnMeta[]> {
-    const client = this.txnClient ?? (await this.pool.connect())
+    const lease = await this.checkout()
+    const client = lease.client
     try {
       return await columnsForTable(client, schema, table, true)
     } catch (err) {
       throw toQueryErrorInfo(err)
     } finally {
-      if (!this.txnClient) client.release()
+      lease.release()
     }
   }
 
@@ -1056,8 +1125,8 @@ async tableColumns(schema: string, table: string): Promise<TableColumnMeta[]> {
       isSelectish: classified.kind === 'SELECT',
       resultColumns,
       lookup: async (schema, table) => {
-        const client = this.txnClient ?? (await this.pool.connect())
-        const owned = !this.txnClient
+        const lease = await this.checkout()
+        const client = lease.client
         try {
           let resolved = schema
           if (!resolved) {
@@ -1081,56 +1150,60 @@ async tableColumns(schema: string, table: string): Promise<TableColumnMeta[]> {
         } catch {
           return null
         } finally {
-          if (owned) client.release()
+          lease.release()
         }
       }
     })
   }
 
   async tableStructure(schema: string, table: string): Promise<TableStructureInfo> {
-    const client = this.txnClient ?? (await this.pool.connect())
+    const lease = await this.checkout()
+    const client = lease.client
     try {
       return await getTableStructure(client, schema, table)
     } catch (err) {
       throw toQueryErrorInfo(err)
     } finally {
-      if (!this.txnClient) client.release()
+      lease.release()
     }
   }
 
   /** outgoing FKs of a table; metadata is best-effort and never fails a browse */
   private async foreignKeys(schema: string, table: string): Promise<ForeignKeyRef[]> {
-    const client = this.txnClient ?? (await this.pool.connect())
+    const lease = await this.checkout()
+    const client = lease.client
     try {
       return await foreignKeysForTable(client, schema, table)
     } catch {
       return []
     } finally {
-      if (!this.txnClient) client.release()
+      lease.release()
     }
   }
 
   async foreignKeysForTables(tableOids: number[]): Promise<RelationForeignKey[]> {
     const oids = [...new Set(tableOids.filter((o) => Number.isInteger(o) && o > 0))]
     if (oids.length === 0) return []
-    const client = this.txnClient ?? (await this.pool.connect())
+    const lease = await this.checkout()
+    const client = lease.client
     try {
       return await foreignKeysForRelations(client, oids)
     } catch {
       return []
     } finally {
-      if (!this.txnClient) client.release()
+      lease.release()
     }
   }
 
   async searchTables(query: string): Promise<TableSearchResult[]> {
-    const client = this.txnClient ?? (await this.pool.connect())
+    const lease = await this.checkout()
+    const client = lease.client
     try {
       return await searchTables(client, query)
     } catch (err) {
       throw toQueryErrorInfo(err)
     } finally {
-      if (!this.txnClient) client.release()
+      lease.release()
     }
   }
 
@@ -1154,16 +1227,16 @@ async tableColumns(schema: string, table: string): Promise<TableColumnMeta[]> {
     // (Through a cursor it stayed pinned until the idle sweep, and a handful
     // of open table tabs starved the pool.)
     const loadPage = async (): Promise<import('pg').QueryResult> => {
-      const client = this.txnClient ?? (await this.pool.connect())
-      const pid = await this.backendPid(client)
-      this.inFlight.set(sessionId, { client, pid })
+      const lease = await this.checkout()
+      const client = lease.client
+      this.inFlight.set(sessionId, client)
       try {
         return await client.query(sql)
       } catch (err) {
         throw toQueryErrorInfo(err)
       } finally {
         this.inFlight.delete(sessionId)
-        if (!this.txnClient) client.release()
+        lease.release()
       }
     }
     const count = (): Promise<{ total?: number; estimated: boolean }> =>
@@ -1243,8 +1316,9 @@ async tableColumns(schema: string, table: string): Promise<TableColumnMeta[]> {
       if (run.cancelled) throw cancelledError()
       run.phase = phase
     }
-    const inUserTxn = this.txnClient !== null
-    const client = this.txnClient ?? (await this.pool.connect())
+    const lease = await this.checkout()
+    const client = lease.client
+    const inUserTxn = !lease.owned
     let begun = false
     let broken = false
     try {
@@ -1264,7 +1338,7 @@ async tableColumns(schema: string, table: string): Promise<TableColumnMeta[]> {
       await step('prepare')
       await client.query(inUserTxn ? 'SAVEPOINT odg_import' : 'BEGIN')
       begun = true
-      run.pid = await this.backendPid(client)
+      run.client = client
 
       const qualified = `${quoteIdent(input.schema)}.${quoteIdent(input.table)}`
       let deletedRows: number | undefined
@@ -1309,7 +1383,7 @@ async tableColumns(schema: string, table: string): Promise<TableColumnMeta[]> {
       throw err instanceof DatabaseError ? err : new DatabaseError(toQueryErrorInfo(err))
     } finally {
       this.imports.delete(importId)
-      if (!inUserTxn) client.release(broken ? true : undefined)
+      lease.release(broken)
     }
   }
 
@@ -1321,15 +1395,10 @@ async tableColumns(schema: string, table: string): Promise<TableColumnMeta[]> {
     if (run.phase === 'copy') {
       // ends the COPY with CopyFail; nothing else runs on the server
       run.controller.abort()
-    } else if (run.phase === 'statement' && run.pid !== undefined) {
-      run.cancelling = this.cancelBackend(run.pid).catch(() => undefined)
+    } else if (run.phase === 'statement' && run.client) {
+      run.cancelling = this.cancelOn(run.client).catch(() => undefined)
       await run.cancelling
     }
-  }
-
-  private async cancelBackend(pid: number): Promise<void> {
-    const control = await this.ensureControl()
-    await control.query('SELECT pg_cancel_backend($1)', [pid])
   }
 
   /**
@@ -1374,31 +1443,31 @@ async tableColumns(schema: string, table: string): Promise<TableColumnMeta[]> {
       this.sweeper = undefined
     }
     for (const run of this.imports.values()) run.controller.abort()
-    for (const id of [...this.countJobs.keys()]) await this.cancelCount(id)
-    for (const id of [...this.cursors.keys()]) {
-      await this.closeSession(id).catch(() => undefined)
-    }
+    for (const job of this.countJobs.values()) job.cancelled = true
+    this.countJobs.clear()
+    // pool.end() waits for every connection still in use, so a long query would
+    // keep the whole pool on the server. Stop what runs, then close them all;
+    // the server rolls back whatever was open.
+    const open = [...this.leases]
+    await Promise.all(open.map((l) => within(this.cancelOn(l.client), DISPOSE_TIMEOUT_MS)))
+    for (const lease of open) lease.release(true)
+    this.txnLease = null
+    this.txnStartedAt = null
+    this.cursors.clear()
     this.closedSessions.clear()
-    if (this.txnClient) {
-      try {
-        await this.txnClient.query('ROLLBACK')
-      } catch {
-        /* ignore */
-      }
-      this.txnClient.release()
-      this.txnClient = null
-    }
-    if (this.controlClient) {
-      try {
-        await this.controlClient.end()
-      } catch {
-        /* ignore */
-      }
-      this.controlClient = null
-    }
-    await this.pool.end().catch(() => undefined)
+    await within(this.pool.end(), DISPOSE_TIMEOUT_MS)
     if (this.tunnel) await this.tunnel.close().catch(() => undefined)
   }
+}
+
+/** waits for cleanup work, but neither fails nor hangs with it */
+async function within(work: Promise<unknown>, ms: number): Promise<void> {
+  let timer: NodeJS.Timeout | undefined
+  const timeout = new Promise<void>((resolve) => {
+    timer = setTimeout(resolve, ms)
+  })
+  await Promise.race([work.then(() => undefined, () => undefined), timeout])
+  clearTimeout(timer)
 }
 
 /**

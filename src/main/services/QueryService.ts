@@ -72,7 +72,8 @@ export class QueryService {
         const res = await session.execute(stmt.text, { pageSize: req.pageSize, sessionKey: req.sessionKey })
         // for SELECTs inside a script we keep only the first page (no session reuse)
         if (res.sessionId && res.kind === 'SELECT') {
-          void session.closeSession(res.sessionId).catch(() => undefined)
+          // wait: the next statement reuses this session key
+          await session.closeSession(res.sessionId).catch(() => undefined)
           if (res.page) res.page = { ...res.page, hasMore: false }
           res.sessionId = undefined
         }

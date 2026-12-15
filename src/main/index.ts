@@ -179,7 +179,12 @@ app.on('before-quit', (event) => {
   // an update restart already saved; the new version may be reading the file now
   if (persistedForUpdate) return
   event.preventDefault()
-  void persistOnExit().finally(() => {
+  // a query still running would keep its server connection after the app is gone
+  const closed = Promise.race([
+    services?.connections.closeAll().catch(() => undefined),
+    new Promise((resolve) => setTimeout(resolve, 4_000))
+  ])
+  void Promise.all([persistOnExit(), closed]).finally(() => {
     app.exit(0)
   })
 })
