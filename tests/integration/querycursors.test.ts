@@ -38,9 +38,10 @@ async function activeCounts(): Promise<number> {
 
 describe.skipIf(!hasPg)('query results', () => {
   it('returns the first page before the total is counted', async () => {
-    // first page: 100 × 1 ms; full count: 1500 × 1 ms
+    // pg_sleep(0.001) takes ~2 ms on PostgreSQL 16: the full count must stay well
+    // under the 3 s count timeout (500 rows ≈ 1 s), the first page is 100 rows
     const started = Date.now()
-    const res = await session.execute(slowRows(1500, 0.001), { pageSize: 100 })
+    const res = await session.execute(slowRows(500, 0.001), { pageSize: 100 })
     const firstPageMs = Date.now() - started
     expect(res.page?.rows).toHaveLength(100)
     expect(res.page?.hasMore).toBe(true)
@@ -48,12 +49,12 @@ describe.skipIf(!hasPg)('query results', () => {
     expect(firstPageMs).toBeLessThan(1_000)
 
     const total = await session.totalRows(res.sessionId!)
-    expect(total).toBe(1500)
+    expect(total).toBe(500)
     expect(Date.now() - started).toBeGreaterThan(firstPageMs)
 
     // later pages know the total
     const next = await session.fetchPage(res.sessionId!, 100)
-    expect(next.totalRows).toBe(1500)
+    expect(next.totalRows).toBe(500)
     await session.closeSession(res.sessionId!)
   }, 20_000)
 
