@@ -2,9 +2,10 @@ import { Database, Play, Square, Wand2, ListPlus, Save as SaveIcon, GitBranch, C
 import { useEditorStore, currentDatabaseOf } from '@renderer/state/editor'
 import { useUiStore } from '@renderer/state/ui'
 import { useConnectionsStore } from '@renderer/state/connections'
-import { formatActiveEditor, actions } from '@renderer/lib/shortcuts'
+import { formatActiveEditor, actions, useShortcutKeys } from '@renderer/lib/shortcuts'
 
 export function TopToolbar(): JSX.Element {
+  const keys = useShortcutKeys()
   const activeTab = useEditorStore((s) => s.tabs.find((t) => t.id === s.activeId))
   const txnState = useEditorStore((s) => s.txnState)
   const openPalette = useUiStore((s) => s.openPalette)
@@ -50,14 +51,14 @@ export function TopToolbar(): JSX.Element {
     <div className="toolbar">
       <button
         className="btn"
-        title="New Query (Ctrl+T)"
+        title={keys.title('New Query', 'newQuery')}
         onClick={() => useEditorStore.getState().newQueryTab(tabConnId, '')}
       >
         <ListPlus size={14} /> New Query
       </button>
       <button
         className="btn"
-        title="New Connection (Ctrl+Shift+N)"
+        title={keys.title('New Connection', 'newConnection')}
         onClick={() => openConnectionDialog(null)}
       >
         <Database size={14} /> New Connection
@@ -67,11 +68,11 @@ export function TopToolbar(): JSX.Element {
 
       <button
         className="btn primary cyber-btn"
-        title="Execute current statement (Ctrl+Enter)"
+        title={keys.title('Execute current statement', 'execute')}
         onClick={runExecute}
         disabled={!tabConnId || isRunning}
       >
-        <Play size={13} fill="currentColor" /> Execute <span className="kbd-badge">Ctrl+↵</span>
+        <Play size={13} fill="currentColor" /> Execute {keys.label('execute') && <span className="kbd-badge">{keys.label('execute', true)}</span>}
       </button>
 
       <button
@@ -85,7 +86,7 @@ export function TopToolbar(): JSX.Element {
 
       <button
         className="btn"
-        title="Execute entire script (Ctrl+Shift+Enter)"
+        title={keys.title('Execute entire script', 'executeAll')}
         onClick={runAll}
         disabled={!tabConnId || isRunning}
       >
@@ -94,14 +95,14 @@ export function TopToolbar(): JSX.Element {
 
       <button
         className="btn"
-        title="EXPLAIN selected statement (Ctrl+Shift+E)"
+        title={keys.title('EXPLAIN selected statement', 'explain')}
         onClick={() => void actions.explain.run()}
         disabled={!tabConnId || isRunning || isBrowse}
       >
         <Wand2 size={13} /> Explain
       </button>
 
-      <button className="btn" title="Format SQL (Ctrl+Shift+F)" onClick={runFormat} disabled={isBrowse}>
+      <button className="btn" title={keys.title('Format SQL', 'format')} onClick={runFormat} disabled={isBrowse}>
         <Wand2 size={13} /> Format
       </button>
 
@@ -143,7 +144,7 @@ export function TopToolbar(): JSX.Element {
           <button
             className="btn icon-only"
             style={{ width: 22, height: 20, color: 'var(--success)' }}
-            title="Commit Transaction"
+            title={keys.title('Commit Transaction', 'commit')}
             onClick={() => { if (tabConnId) void useEditorStore.getState().commitTxn(tabConnId) }}
           >
             <Check size={13} />
@@ -151,7 +152,7 @@ export function TopToolbar(): JSX.Element {
           <button
             className="btn icon-only"
             style={{ width: 22, height: 20, color: 'var(--danger)' }}
-            title="Rollback Transaction"
+            title={keys.title('Rollback Transaction', 'rollback')}
             onClick={() => { if (tabConnId) void useEditorStore.getState().rollbackTxn(tabConnId) }}
           >
             <X size={13} />
@@ -160,7 +161,7 @@ export function TopToolbar(): JSX.Element {
       ) : (
         <button
           className="btn"
-          title="Begin Transaction"
+          title={keys.title('Begin Transaction', 'begin')}
           disabled={!tabConnId}
           onClick={() => { if (tabConnId) void useEditorStore.getState().beginTxn(tabConnId) }}
         >
@@ -175,13 +176,13 @@ export function TopToolbar(): JSX.Element {
       <div className="spacer" />
 
       {connections.length > 0 && (
-        <button className="btn" title="Command palette (Ctrl+Shift+P)" onClick={openPalette}>
-          Palette <span className="kbd-badge">Ctrl+Shift+P</span>
+        <button className="btn" title={keys.title('Command palette', 'palette')} onClick={openPalette}>
+          Palette {keys.label('palette') && <span className="kbd-badge">{keys.label('palette')}</span>}
         </button>
       )}
       <button
         className="btn icon-only settings-gear"
-        title="Settings (Ctrl+,)"
+        title={keys.title('Settings', 'settings')}
         aria-label="Settings"
         onClick={() => useUiStore.getState().openSettings()}
       >

@@ -1,3 +1,5 @@
+import { normalizeOverrides, type ShortcutOverrides } from '../keys/shortcuts'
+
 export type ThemeName =
   | 'cyber-dark'
   | 'midnight-sapphire'
@@ -216,6 +218,8 @@ export interface AppSettings {
   results: ResultSettings
   editor: EditorSettings
   updates: UpdateSettings
+  /** keyboard shortcuts the user changed (absent actions use the defaults) */
+  shortcuts: ShortcutOverrides
   /** last-active connection shown in the sidebar */
   lastActiveConnectionId?: string
   /** sidebar section widths (px) */
@@ -234,6 +238,7 @@ export const DEFAULT_SETTINGS: AppSettings = {
   results: { pageSize: 500, maxLoadedRows: 500_000, fetchMoreThreshold: 200 },
   editor: { fontSize: 13, tabSize: 4, allowResultEditing: true },
   updates: { autoCheck: true },
+  shortcuts: {},
   layout: { sidebarWidth: 300, explorerWidth: 280, editorResultSplit: 55 }
 }
 // ---------------------------------------------------------------------------
@@ -318,6 +323,7 @@ export function normalizeSettings(raw: unknown): AppSettings {
     updates: {
       autoCheck: bool(upd.autoCheck, d.updates.autoCheck)
     },
+    shortcuts: normalizeOverrides(r.shortcuts),
     layout: {
       sidebarWidth: int(lay.sidebarWidth, d.layout.sidebarWidth, { min: 120, max: 2000 }),
       explorerWidth: int(lay.explorerWidth, d.layout.explorerWidth, { min: 120, max: 2000 }),
@@ -334,7 +340,8 @@ export function mergeSettings(current: AppSettings, patch: SettingsPatch | unkno
   const next: Record<string, unknown> = { ...current }
   for (const [key, value] of Object.entries(patch)) {
     const cur = (current as unknown as Record<string, unknown>)[key]
-    next[key] = isObj(cur) && isObj(value) ? { ...cur, ...value } : value
+    // shortcuts are replaced whole: a merge could never remove a key
+    next[key] = key !== 'shortcuts' && isObj(cur) && isObj(value) ? { ...cur, ...value } : value
   }
   return normalizeSettings(next)
 }

@@ -54,7 +54,6 @@ interface Props {
   tabSize: number
   readOnly: boolean
   onChange: (doc: string) => void
-  onExecute: (mode: 'current' | 'selection' | 'all') => void
   /** 1-based SQL error position from PostgreSQL; scrolled to + selected */
   errorPosition?: number
 }
@@ -107,10 +106,8 @@ export function SqlEditor(props: Props): JSX.Element {
   const hostRef = useRef<HTMLDivElement | null>(null)
   const viewRef = useRef<EditorView | null>(null)
   const onChangeRef = useRef(props.onChange)
-  const onExecuteRef = useRef(props.onExecute)
   const connIdRef = useRef(props.connectionId)
   onChangeRef.current = props.onChange
-  onExecuteRef.current = props.onExecute
   connIdRef.current = props.connectionId
 
   // build the editor once per tab
@@ -147,11 +144,6 @@ export function SqlEditor(props: Props): JSX.Element {
     }
     editorHandles.set(props.tabId, handle)
 
-    const runKeymap = keymap.of([
-      { key: 'Mod-Enter', preventDefault: true, run: () => (onExecuteRef.current('current'), true) },
-      { key: 'Shift-Mod-Enter', preventDefault: true, run: () => (onExecuteRef.current('all'), true) },
-      { key: 'Alt-Mod-Enter', preventDefault: true, run: () => (onExecuteRef.current('selection'), true) }
-    ])
 
     const base: Extension[] = [
       lineNumbers(),
@@ -175,7 +167,6 @@ export function SqlEditor(props: Props): JSX.Element {
       fontComp.of(fontTheme(props.fontSize)),
       tabComp.of(tabExtensions(props.tabSize)),
       keymap.of([...closeBracketsKeymap, ...defaultKeymap, ...searchKeymap, ...historyKeymap, ...foldKeymap, ...completionKeymap, indentWithTab]),
-      runKeymap,
       EditorView.lineWrapping,
       EditorView.updateListener.of((u) => {
         if (u.docChanged) onChangeRef.current(u.state.doc.toString())

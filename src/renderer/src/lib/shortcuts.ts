@@ -1,5 +1,6 @@
-// Keyboard shortcut registry. Declarative + rebindable map; every action
-// dispatches through the same callbacks as the command palette.
+// Keyboard shortcuts: the actions behind them (shared with the command
+// palette) and the key listener. Which keys run what comes from Settings
+// (defaults plus the user's changes), see @shared/keys/shortcuts.
 
 import { useEditorStore, editorHandles } from '@renderer/state/editor'
 import { useUiStore } from '@renderer/state/ui'
@@ -7,53 +8,18 @@ import { useExplorerStore } from '@renderer/state/explorer'
 import { useSettingsStore } from '@renderer/state/settings'
 import { formatSql } from '@shared/sql/formatter'
 import { readText as readClipboard } from '@renderer/lib/clipboard'
+import { useSyncExternalStore } from 'react'
+import {
+  comboFromEvent,
+  displayCombo,
+  editorKeepsKey,
+  resolveShortcuts,
+  shortcutIndex,
+  type ActionId,
+  type ShortcutOverrides
+} from '@shared/keys/shortcuts'
 
-export type ActionId =
-  | 'execute'
-  | 'executeAll'
-  | 'executeSelection'
-  | 'format'
-  | 'newQuery'
-  | 'closeTab'
-  | 'palette'
-  | 'searchConnections'
-  | 'newConnection'
-  | 'refreshExplorer'
-  | 'history'
-  | 'begin'
-  | 'commit'
-  | 'rollback'
-  | 'explain'
-  | 'explainAnalyze'
-  | 'settings'
-  | 'importData'
-  | 'openPlan'
-
-export interface ShortcutKey {
-  key: string
-  ctrl?: boolean
-  alt?: boolean
-  shift?: boolean
-}
-
-export type ShortcutMap = Partial<Record<ActionId, ShortcutKey[]>>
-
-export const DEFAULT_SHORTCUTS: ShortcutMap = {
-  execute: [{ key: 'Enter', ctrl: true }],
-  executeAll: [{ key: 'Enter', ctrl: true, shift: true }],
-  executeSelection: [{ key: 'Enter', ctrl: true, alt: true }],
-  format: [{ key: 'f', ctrl: true, shift: true }],
-  newQuery: [{ key: 't', ctrl: true }],
-  closeTab: [{ key: 'w', ctrl: true }],
-  palette: [{ key: 'p', ctrl: true, shift: true }],
-  searchConnections: [{ key: 'f', ctrl: true }],
-  newConnection: [{ key: 'n', ctrl: true, shift: true }],
-  refreshExplorer: [{ key: 'r', ctrl: true, shift: true }],
-  history: [{ key: 'h', ctrl: true, shift: true }],
-  explain: [{ key: 'e', ctrl: true, shift: true }],
-  explainAnalyze: [{ key: 'a', ctrl: true, shift: true }],
-  settings: [{ key: ',', ctrl: true }]
-}
+export type { ActionId }
 
 // -- helpers ---------------------------------------------------------------
 
@@ -76,10 +42,9 @@ function useConnectionsSelection(): string | null {
   return useConnectionsStore.getState().selectedId
 }
 
-export const actions: Record<ActionId, { title: string; hint?: string; run: () => void }> = {
+export const actions: Record<ActionId, { title: string; run: () => void }> = {
   execute: {
     title: 'Execute Query',
-    hint: 'Ctrl+Enter',
     run: () => {
       if (!requireConnection()) return
       const tab = useEditorStore.getState().tabs.find((t) => t.id === activeTabId())
@@ -88,7 +53,6 @@ export const actions: Record<ActionId, { title: string; hint?: string; run: () =
   },
   executeAll: {
     title: 'Execute Entire Script',
-    hint: 'Ctrl+Shift+Enter',
     run: () => {
       if (!requireConnection()) return
       const tab = useEditorStore.getState().tabs.find((t) => t.id === activeTabId())
@@ -97,7 +61,6 @@ export const actions: Record<ActionId, { title: string; hint?: string; run: () =
   },
   executeSelection: {
     title: 'Execute Selected SQL',
-    hint: 'Ctrl+Alt+Enter',
     run: () => {
       if (!requireConnection()) return
       const tab = useEditorStore.getState().tabs.find((t) => t.id === activeTabId())
@@ -106,12 +69,10 @@ export const actions: Record<ActionId, { title: string; hint?: string; run: () =
   },
   format: {
     title: 'Format SQL',
-    hint: 'Shift+Alt+F',
     run: () => formatActiveEditor()
   },
   newQuery: {
     title: 'New Query',
-    hint: 'Ctrl+T',
     run: () => {
       const sel = useConnectionsSelection()
       useEditorStore.getState().newQueryTab(sel, '')
@@ -119,7 +80,6 @@ export const actions: Record<ActionId, { title: string; hint?: string; run: () =
   },
   closeTab: {
     title: 'Close Tab',
-    hint: 'Ctrl+W',
     run: () => {
       const id = activeTabId()
       if (id) closeTabSafe(id)
@@ -153,27 +113,22 @@ export const actions: Record<ActionId, { title: string; hint?: string; run: () =
   },
   settings: {
     title: 'Open Settings',
-    hint: 'Ctrl+,',
     run: () => useUiStore.getState().openSettings()
   },
   palette: {
     title: 'Command Palette',
-    hint: 'Ctrl+Shift+P',
     run: () => useUiStore.getState().togglePalette()
   },
   searchConnections: {
     title: 'Search Connections',
-    hint: 'Ctrl+F',
     run: () => document.getElementById('conn-search')?.focus()
   },
   newConnection: {
     title: 'New Connection',
-    hint: 'Ctrl+Shift+N',
     run: () => useUiStore.getState().openConnectionDialog(null)
   },
   refreshExplorer: {
     title: 'Refresh Database',
-    hint: 'Ctrl+Shift+R',
     run: () => {
       const connId = useExplorerStore.getState().activeConnectionId
       if (connId) void useExplorerStore.getState().refresh(connId, '')
@@ -181,7 +136,6 @@ export const actions: Record<ActionId, { title: string; hint?: string; run: () =
   },
   history: {
     title: 'Open Query History',
-    hint: 'Ctrl+Shift+H',
     run: () => useUiStore.getState().toggleHistory()
   },
   begin: {
@@ -207,7 +161,6 @@ export const actions: Record<ActionId, { title: string; hint?: string; run: () =
   },
   explain: {
     title: 'EXPLAIN Selected Statement',
-    hint: 'Ctrl+Shift+E',
     run: () => {
       if (!requireConnection()) return
       const tab = useEditorStore.getState().tabs.find((t) => t.id === activeTabId())
@@ -216,7 +169,6 @@ export const actions: Record<ActionId, { title: string; hint?: string; run: () =
   },
   explainAnalyze: {
     title: 'EXPLAIN ANALYZE Selected Statement',
-    hint: 'Ctrl+Shift+A',
     run: () => {
       if (!requireConnection()) return
       const tab = useEditorStore.getState().tabs.find((t) => t.id === activeTabId())
@@ -251,30 +203,82 @@ export function closeTabSafe(id: string): void {
   useEditorStore.getState().closeTab(id)
 }
 
-// -- shortcut matching + wiring -------------------------------------------------
+// -- bindings -------------------------------------------------------------------
 
-function matches(e: KeyboardEvent, s: ShortcutKey): boolean {
-  const mac = navigator.platform.toUpperCase().indexOf('MAC') >= 0
-  const ctrlOrMeta = mac ? e.metaKey : e.ctrlKey
-  if (ctrlOrMeta !== Boolean(s.ctrl)) return false
-  if (e.altKey !== Boolean(s.alt)) return false
-  if (e.shiftKey !== Boolean(s.shift)) return false
-  return e.key.toLowerCase() === s.key.toLowerCase()
+let cache: { overrides: ShortcutOverrides; bindings: Record<ActionId, string[]>; index: Map<string, ActionId> } | null = null
+
+function bindingsFor(overrides: ShortcutOverrides): NonNullable<typeof cache> {
+  if (!cache || cache.overrides !== overrides) {
+    const bindings = resolveShortcuts(overrides)
+    cache = { overrides, bindings, index: shortcutIndex(bindings) }
+  }
+  return cache
+}
+
+const currentOverrides = (): ShortcutOverrides => useSettingsStore.getState().settings.shortcuts ?? {}
+
+/** the keys in effect for every action */
+export function currentShortcuts(): Record<ActionId, string[]> {
+  return bindingsFor(currentOverrides()).bindings
+}
+
+/** the first key of an action, as shown in hints ('' when it has none) */
+export function shortcutLabel(id: ActionId, compact = false): string {
+  const first = currentShortcuts()[id][0]
+  return first ? displayCombo(first, compact) : ''
+}
+
+/** "Format SQL (Ctrl+Shift+F)" — the key part only when there is one */
+export function titleWithKey(text: string, id: ActionId): string {
+  const key = shortcutLabel(id)
+  return key ? `${text} (${key})` : text
+}
+
+const subscribe = (cb: () => void): (() => void) => useSettingsStore.subscribe(cb)
+
+/** re-renders when shortcuts change */
+export function useShortcutLabel(id: ActionId, compact = false): string {
+  const overrides = useSyncExternalStore(subscribe, currentOverrides)
+  const first = bindingsFor(overrides).bindings[id][0]
+  return first ? displayCombo(first, compact) : ''
+}
+
+/** while Settings records a new key, shortcuts must not fire */
+let suspended = false
+export function suspendShortcuts(on: boolean): void {
+  suspended = on
+}
+
+const isMac = (): boolean => navigator.platform.toUpperCase().includes('MAC')
+
+const inSqlEditor = (e: KeyboardEvent): boolean =>
+  e.target instanceof Element && e.target.closest('.cm-editor') !== null
+
+/** runs the action bound to this key press; true when one ran */
+function dispatch(e: KeyboardEvent): boolean {
+  if (suspended || e.defaultPrevented && !inSqlEditor(e)) return false
+  const combo = comboFromEvent(e, isMac())
+  if (!combo) return false
+  const { index, overrides } = bindingsFor(currentOverrides())
+  const id = index.get(combo)
+  if (!id) return false
+  // the SQL editor keeps its own text keys (find, comment…) unless the user gave one away
+  if (inSqlEditor(e) && editorKeepsKey(combo, overrides)) return false
+  e.preventDefault()
+  e.stopPropagation()
+  actions[id].run()
+  return true
 }
 
 export function setupShortcuts(): Array<() => void> {
-  const onKeyDown = (e: KeyboardEvent): void => {
-    for (const [action, keys] of Object.entries(DEFAULT_SHORTCUTS)) {
-      if (!keys) continue
-      for (const s of keys) {
-        if (matches(e, s)) {
-          e.preventDefault()
-          actions[action as ActionId].run()
-          return
-        }
-      }
-    }
-    if (e.key === 'Escape') {
+  // in the SQL editor shortcuts go first, before the editor's own keys
+  const onCapture = (e: KeyboardEvent): void => {
+    if (inSqlEditor(e)) dispatch(e)
+  }
+  // elsewhere they come last: inputs such as the grid's cell editors keep their keys
+  const onBubble = (e: KeyboardEvent): void => {
+    if (!inSqlEditor(e) && dispatch(e)) return
+    if (e.key === 'Escape' && !suspended) {
       const ui = useUiStore.getState()
       if (ui.paletteOpen) ui.closePalette()
       else if (ui.historyOpen) ui.closeHistory()
@@ -284,6 +288,23 @@ export function setupShortcuts(): Array<() => void> {
       else if (ui.importDialog) ui.closeImport()
     }
   }
-  window.addEventListener('keydown', onKeyDown)
-  return [() => window.removeEventListener('keydown', onKeyDown)]
+  window.addEventListener('keydown', onCapture, true)
+  window.addEventListener('keydown', onBubble)
+  return [
+    () => window.removeEventListener('keydown', onCapture, true),
+    () => window.removeEventListener('keydown', onBubble)
+  ]
+}
+
+/** for hints in the UI: re-renders when keys change in Settings */
+export function useShortcutKeys(): {
+  /** "Format SQL (Ctrl+Shift+F)", or just the text when the action has no key */
+  title: (text: string, id: ActionId) => string
+  /** the first key, '' when none; compact shows Enter as ↵ */
+  label: (id: ActionId, compact?: boolean) => string
+} {
+  const overrides = useSyncExternalStore(subscribe, currentOverrides)
+  const { bindings } = bindingsFor(overrides)
+  const label = (id: ActionId, compact = false): string => (bindings[id][0] ? displayCombo(bindings[id][0], compact) : '')
+  return { label, title: (text, id) => (label(id) ? `${text} (${label(id)})` : text) }
 }

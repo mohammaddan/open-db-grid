@@ -1,6 +1,7 @@
 // Lazy database explorer. Nodes load asynchronously per level; refresh at
 // every level; double-click a table/view to open a Browse Data tab.
 
+import { useShortcutKeys } from '@renderer/lib/shortcuts'
 import { useEffect, useState } from 'react'
 import {
   RefreshCw,
@@ -68,6 +69,7 @@ const ICONS: Record<string, JSX.Element> = {
 }
 
 export function ExplorerPanel(): JSX.Element {
+  const keys = useShortcutKeys()
   const connections = useConnectionsStore((s) => s.connections)
   const openInfo = useConnectionsStore((s) => s.openInfo)
   const selectedId = useConnectionsStore((s) => s.selectedId)
@@ -208,7 +210,7 @@ export function ExplorerPanel(): JSX.Element {
         </select>
         <button
           className="btn icon-only"
-          title="Refresh metadata (Ctrl+Shift+R)"
+          title={keys.title('Refresh metadata', 'refreshExplorer')}
           disabled={!activeConnectionId || switchingDb}
           onClick={handleRefresh}
         >

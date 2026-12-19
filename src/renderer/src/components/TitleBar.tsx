@@ -1,4 +1,5 @@
 import { useState, useEffect } from 'react'
+import { useShortcutKeys } from '@renderer/lib/shortcuts'
 import { Minus, Square, Copy, X, Search } from 'lucide-react'
 import { OpenDBGridLogo } from '@renderer/components/OpenDBGridLogo'
 import { useConnectionsStore } from '@renderer/state/connections'
@@ -6,6 +7,7 @@ import { useEditorStore } from '@renderer/state/editor'
 import { useUiStore } from '@renderer/state/ui'
 
 export function TitleBar(): JSX.Element {
+  const keys = useShortcutKeys()
   const [isMaximized, setIsMaximized] = useState(false)
   const openPalette = useUiStore((s) => s.openPalette)
   const selectedId = useConnectionsStore((s) => s.selectedId)
@@ -75,11 +77,11 @@ export function TitleBar(): JSX.Element {
         <button
           className="titlebar-search-pill"
           onClick={openPalette}
-          title="Search commands, connections and objects (Ctrl+Shift+P)"
+          title={keys.title('Search commands, connections and objects', 'palette')}
         >
           <Search size={11} className="search-icon" />
           <span className="search-text">Search commands & tables…</span>
-          <span className="search-kbd">Ctrl+Shift+P</span>
+          {keys.label('palette') && <span className="search-kbd">{keys.label('palette')}</span>}
         </button>
       </div>
 

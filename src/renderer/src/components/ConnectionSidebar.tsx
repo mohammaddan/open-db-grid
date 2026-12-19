@@ -2,6 +2,7 @@
 // Colors, tags, production markers and read-only badges are always visible.
 // Supports both root-level (ungrouped) connections and nested group trees.
 
+import { useShortcutKeys } from '@renderer/lib/shortcuts'
 import { useMemo, useState } from 'react'
 import {
   DndContext,
@@ -124,6 +125,7 @@ function isDescendant(groups: ConnectionGroup[], ancestorId: string, candidateId
 }
 
 export function ConnectionSidebar(): JSX.Element {
+  const keys = useShortcutKeys()
   const { menu, open, close } = useContextMenu()
   const [filter, setFilterText] = useState('')
   const connections = useConnectionsStore((s) => s.connections)
@@ -348,7 +350,7 @@ export function ConnectionSidebar(): JSX.Element {
         <div className="actions">
           <button
             className="btn icon-only"
-            title="New Connection (Ctrl+Shift+N)"
+            title={keys.title('New Connection', 'newConnection')}
             onClick={() => useUiStore.getState().openConnectionDialog(null)}
           >
             <Plus size={13} />
@@ -358,6 +360,7 @@ export function ConnectionSidebar(): JSX.Element {
       <div className="search-box">
         <Search size={12} className="icon" />
         <input
+          id="conn-search"
           placeholder="Filter connections…"
           value={filter}
           onChange={(e) => setFilterText(e.target.value)}

@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
-import { actions, type ActionId } from '@renderer/lib/shortcuts'
+import { actions, shortcutLabel, type ActionId } from '@renderer/lib/shortcuts'
 import { useUiStore } from '@renderer/state/ui'
 import {
   Search,
@@ -112,7 +112,7 @@ export function CommandPalette(): JSX.Element | null {
     const all = [
       ...PALETTE_ACTIONS.map((id) => ({
         title: actions[id].title,
-        hint: actions[id].hint,
+        hint: shortcutLabel(id) || undefined,
         icon: ACTION_ICONS[id] ?? <Terminal size={14} />,
         run: actions[id].run
       })),
@@ -121,7 +121,8 @@ export function CommandPalette(): JSX.Element | null {
     const q = query.trim().toLowerCase()
     if (!q) return all
     return all.filter((c) => c.title.toLowerCase().includes(q))
-  }, [query])
+    // open: keys may have changed in Settings since last time
+  }, [query, open])
 
   if (!open) return null
 

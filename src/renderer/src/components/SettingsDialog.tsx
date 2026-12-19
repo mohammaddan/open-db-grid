@@ -2,7 +2,8 @@
 // and are saved through the settings store (validated in main as well).
 
 import { useEffect, useMemo, useState } from 'react'
-import { Check, Code2, Download, Palette, RotateCcw, Shield, Table2, Type, X } from 'lucide-react'
+import { Check, Code2, Download, Keyboard, Palette, RotateCcw, Shield, Table2, Type, X } from 'lucide-react'
+import { ShortcutsSettings } from './ShortcutsSettings'
 import { useUpdatesStore } from '@renderer/state/updates'
 import type { UpdateState } from '@shared/models/updates'
 import { useUiStore } from '@renderer/state/ui'
@@ -16,13 +17,14 @@ import {
 } from '@shared/models/settings'
 import { formatSql } from '@shared/sql/formatter'
 
-type SectionId = 'editor' | 'results' | 'formatting' | 'safety' | 'appearance' | 'updates'
+type SectionId = 'editor' | 'results' | 'formatting' | 'safety' | 'shortcuts' | 'appearance' | 'updates'
 
 const SECTIONS: Array<{ id: SectionId; label: string; icon: JSX.Element }> = [
   { id: 'editor', label: 'Editor', icon: <Type size={14} /> },
   { id: 'results', label: 'Results', icon: <Table2 size={14} /> },
   { id: 'formatting', label: 'Formatting', icon: <Code2 size={14} /> },
   { id: 'safety', label: 'Safety', icon: <Shield size={14} /> },
+  { id: 'shortcuts', label: 'Shortcuts', icon: <Keyboard size={14} /> },
   { id: 'appearance', label: 'Appearance', icon: <Palette size={14} /> },
   { id: 'updates', label: 'Updates', icon: <Download size={14} /> }
 ]
@@ -123,11 +125,12 @@ export function SettingsDialog(): JSX.Element | null {
     if (section === 'safety') void patch({ protection: d.protection })
     if (section === 'appearance') void patch({ theme: d.theme })
     if (section === 'updates') void patch({ updates: d.updates })
+    if (section === 'shortcuts') void patch({ shortcuts: {} })
   }
   const resetAll = (): void => {
     useUiStore.getState().requestConfirm({
       title: 'Reset all settings?',
-      message: 'Editor, results, formatting, safety, updates and theme go back to their defaults.',
+      message: 'Editor, results, formatting, safety, shortcuts, updates and theme go back to their defaults.',
       confirmLabel: 'Reset all',
       onConfirm: () =>
         void patch({
@@ -136,6 +139,7 @@ export function SettingsDialog(): JSX.Element | null {
           formatting: d.formatting,
           protection: d.protection,
           updates: d.updates,
+          shortcuts: {},
           theme: d.theme
         })
     })
@@ -319,6 +323,8 @@ export function SettingsDialog(): JSX.Element | null {
                 </p>
               </section>
             )}
+
+            {section === 'shortcuts' && <ShortcutsSettings />}
 
             {section === 'updates' && (
               <UpdatesSection

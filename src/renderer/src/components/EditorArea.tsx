@@ -9,7 +9,7 @@ import { Panel, PanelGroup, PanelResizeHandle } from 'react-resizable-panels'
 import { useEditorStore, tabInScope, pendingChangeCount, type EditorTab } from '@renderer/state/editor'
 import { useConnectionsStore } from '@renderer/state/connections'
 import { useExplorerStore } from '@renderer/state/explorer'
-import { closeTabSafe } from '@renderer/lib/shortcuts'
+import { closeTabSafe, useShortcutKeys } from '@renderer/lib/shortcuts'
 import { SqlEditor } from './SqlEditor'
 import { ResultTable } from './ResultTable'
 import { PlanView } from './PlanView'
@@ -22,6 +22,7 @@ import { useSettingsStore } from '@renderer/state/settings'
 import { PANEL_IDS } from '@renderer/lib/storageKeys'
 
 export function EditorArea(): JSX.Element {
+  const keys = useShortcutKeys()
   const allTabs = useEditorStore((s) => s.tabs)
   const activeId = useEditorStore((s) => s.activeId)
   const activate = useEditorStore((s) => s.activate)
@@ -152,7 +153,7 @@ export function EditorArea(): JSX.Element {
           )}
           <button
             className="tab-nav-btn"
-            title="New Query Tab (Ctrl+T)"
+            title={keys.title('New Query Tab', 'newQuery')}
             onClick={() => newQueryTab(selectedConnId, '')}
           >
             <Plus size={13} />
@@ -164,7 +165,7 @@ export function EditorArea(): JSX.Element {
             {currentConn ? `"${currentConn.name}" · ${currentDb ?? ''}` : 'this connection'}.
           </p>
           <button className="btn primary cyber-btn" onClick={() => newQueryTab(selectedConnId, '')}>
-            <Plus size={13} style={{ marginRight: 6 }} /> New Query (Ctrl+T)
+            <Plus size={13} style={{ marginRight: 6 }} /> {keys.title('New Query', 'newQuery')}
           </button>
         </div>
       </div>
@@ -228,7 +229,7 @@ export function EditorArea(): JSX.Element {
 
         <button
           className="tab-nav-btn"
-          title="New Query Tab (Ctrl+T)"
+          title={keys.title('New Query Tab', 'newQuery')}
           onClick={() => newQueryTab(selectedConnId, '')}
         >
           <Plus size={13} />
@@ -317,6 +318,7 @@ function TabChip(props: {
   onClose: () => void
 }): JSX.Element {
   const { tab, active } = props
+  const keys = useShortcutKeys()
   const conn = useConnectionsStore((s) =>
     tab.connectionId ? s.connections.find((c) => c.id === tab.connectionId) : undefined
   )
@@ -347,7 +349,7 @@ function TabChip(props: {
           e.stopPropagation()
           props.onClose()
         }}
-        title="Close tab (Ctrl+W)"
+        title={keys.title('Close tab', 'closeTab')}
       >
         <X size={11} />
       </button>
@@ -364,7 +366,6 @@ function TabPane({ tab }: { tab: EditorTab }): JSX.Element {
   const saveEdits = useEditorStore((s) => s.saveEdits)
   const discardEdits = useEditorStore((s) => s.discardEdits)
   const exportResult = useEditorStore((s) => s.exportResult)
-  const run = useEditorStore((s) => s.run)
   const reloadBrowse = useEditorStore((s) => s.reloadBrowse)
   const setViewMode = useEditorStore((s) => s.setViewMode)
   const openQueryForTab = useEditorStore((s) => s.openQueryForTab)
@@ -458,7 +459,6 @@ function TabPane({ tab }: { tab: EditorTab }): JSX.Element {
                 readOnly={false}
                 errorPosition={tab.error?.position}
                 onChange={(doc) => setSql(tab.id, doc, true)}
-                onExecute={(mode) => void run(tab.id, mode)}
               />
             </div>
           </Panel>

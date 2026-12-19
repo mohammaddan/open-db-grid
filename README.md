@@ -220,15 +220,22 @@ ids move the table's sequence forward. About 1M rows in 2 s on a local server.
 
 **Settings** (`Ctrl+,`, the gear in the toolbar, or the command palette): editor font and tab
 size, rows per page and the "load more" row limit, SQL formatting with a live preview, safety
-confirmations, theme and updates. Changes apply immediately.
+confirmations, keyboard shortcuts, theme and updates. Changes apply immediately.
+
+**Keyboard shortcuts** (Settings → Shortcuts): every command is listed with its keys. Click **+**
+and press a combination to add one; a key another command uses asks before moving it, and keys
+needed for typing or editing (plain letters, Ctrl+C/V/X/Z…) are refused. Shortcuts work in the
+SQL editor too; the editor keeps its own text keys (find, comment, move line…) unless you give
+one to a command. Only your changes are saved, so new default keys still arrive with updates.
+Hints in the toolbar, tooltips and command palette always show the keys in effect.
 
 ## 9. Running the tests
 
 ```bash
-npm run test:unit                    # 167 unit tests (no external deps)
+npm run test:unit                    # 184 unit tests (no external deps)
 
 npm run db:up                        # dockerized PostgreSQL 16 on 127.0.0.1:54329
-npm run test:integration             # 87 tests against the real server
+npm run test:integration             # 97 tests against the real server
 npm run db:down
 
 npm test                             # everything (integration auto-skips if no DB,
@@ -294,9 +301,8 @@ palette (`Ctrl+Shift+P`) lists every action with its binding.
 1. **MySQL driver** (+ SQLite for local files) — the registry and shared SQL utilities already
    parameterize by dialect.
 2. **Table designer** (visual ALTER: columns/constraints/indexes) and a **schema diff** view.
-3. **Keyboard-shortcut rebinding** in Settings (the registry abstraction is already in place).
-4. **Connection color/tag-driven chrome** — e.g. auto-tint the whole window frame for
+3. **Connection color/tag-driven chrome** — e.g. auto-tint the whole window frame for
    production-tagged connections.
-5. **Multi-statement "Run as one transaction" toggle** and savepoints per script block.
-6. **macOS and Windows packages** (signed), using the same auto-update pipeline.
-7. **Keyset paging** for deep pages of huge tables.
+4. **Multi-statement "Run as one transaction" toggle** and savepoints per script block.
+5. **macOS and Windows packages** (signed), using the same auto-update pipeline.
+6. **Keyset paging** for deep pages of huge tables.
