@@ -83,6 +83,14 @@ export interface DriverSession {
   /** Stops a running import (the table is left unchanged). */
   cancelImport(importId: string): Promise<void>
 
+  /** Table designer: the table as an editable model; null when it does not exist. */
+  tableDesign(schema: string, table: string): Promise<import('@shared/design/tableDesign').LoadedTableDesign | null>
+  /** Runs a reviewed table-designer plan, all or nothing. */
+  applyTableDesign(
+    req: import('@shared/design/tableDesign').ApplyDesignRequest
+  ): Promise<import('@shared/design/tableDesign').ApplyDesignResult>
+  cancelTableDesign(applyId: string): Promise<void>
+
   /** Runs EXPLAIN (optionally ANALYZE) and returns the plan text lines. */
   explain(sql: string, analyze: boolean): Promise<ExplainResult>
 

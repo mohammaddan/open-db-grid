@@ -16,6 +16,7 @@ import type {
   TableSearchResult
 } from '../models/explorer'
 import type { TransactionStatus, BeginTransactionResult } from '../models/transactions'
+import type { ApplyDesignRequest, ApplyDesignResult, LoadedTableDesign } from '../design/tableDesign'
 import type { HistoryEntry, SavedQuery } from '../models/history'
 
 export { IPC } from './channels'
@@ -106,6 +107,12 @@ export interface RendererApi {
     structure: (connectionId: string, target: BrowseTarget) => Promise<TableStructureInfo>
     searchTables: (connectionId: string, query: string) => Promise<TableSearchResult[]>
     foreignKeys: (connectionId: string, tableOids: number[]) => Promise<RelationForeignKey[]>
+  }
+  design: {
+    /** null when the table does not exist */
+    load: (connectionId: string, target: BrowseTarget) => Promise<LoadedTableDesign | null>
+    apply: (req: ApplyDesignRequest) => Promise<ApplyDesignResult>
+    cancel: (applyId: string) => Promise<void>
   }
   txn: {
     status: (connectionId: string) => Promise<TransactionStatus>

@@ -20,7 +20,9 @@ import {
   ShieldCheck,
   Settings,
   Upload,
-  GitFork
+  GitFork,
+  Pencil,
+  TableProperties
 } from 'lucide-react'
 import { useSettingsStore } from '@renderer/state/settings'
 import { AVAILABLE_THEMES } from '@shared/models/settings'
@@ -43,6 +45,8 @@ const PALETTE_ACTIONS: ActionId[] = [
   'palette',
   'searchConnections',
   'importData',
+  'editTable',
+  'newTable',
   'openPlan',
   'settings'
 ]
@@ -64,6 +68,8 @@ const ACTION_ICONS: Record<string, ReactNode> = {
   closeTab: <X size={14} />,
   settings: <Settings size={14} />,
   importData: <Upload size={14} />,
+  editTable: <Pencil size={14} />,
+  newTable: <TableProperties size={14} />,
   openPlan: <GitFork size={14} />,
   palette: <Terminal size={14} />,
   searchConnections: <Search size={14} />

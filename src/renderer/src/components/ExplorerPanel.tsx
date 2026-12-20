@@ -317,6 +317,11 @@ export function ExplorerPanel(): JSX.Element {
                       ...(canImport(activeConnectionId) && (!t.kind || t.kind === 'table')
                         ? [
                             {
+                              label: 'Edit Table…',
+                              action: () =>
+                                useUiStore.getState().openDesigner({ connectionId: activeConnectionId, schema: t.schema, table: t.name })
+                            },
+                            {
                               label: 'Import Data…',
                               action: () =>
                                 useUiStore.getState().openImport({
@@ -389,6 +394,9 @@ function ExplorerNodeRow(props: {
 
   function buildMenu(): ContextMenuItem[] {
     const target = resolveTarget()
+    // a schema, or its Tables folder, offers a new table
+    const newTableSchema =
+      node.kind === 'schema' ? node.name : node.key.startsWith('tables:') ? node.key.slice('tables:'.length) : null
     return [
       ...(browseable
         ? [
@@ -407,11 +415,23 @@ function ExplorerNodeRow(props: {
             ...(node.kind === 'table' && canImport(connId)
               ? [
                   {
+                    label: 'Edit Table…',
+                    action: () => useUiStore.getState().openDesigner({ connectionId: connId, ...target })
+                  },
+                  {
                     label: 'Import Data…',
                     action: () => useUiStore.getState().openImport({ connectionId: connId, target })
                   }
                 ]
               : [])
+          ]
+        : []),
+      ...(newTableSchema && canImport(connId)
+        ? [
+            {
+              label: 'New Table…',
+              action: () => useUiStore.getState().openDesigner({ connectionId: connId, schema: newTableSchema })
+            }
           ]
         : []),
       {

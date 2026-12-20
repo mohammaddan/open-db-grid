@@ -22,6 +22,7 @@ import type { IpcEnvelope } from '@shared/ipc/contract'
 import type { AppSettings, SettingsPatch } from '@shared/models/settings'
 import type { HistoryEntry, SavedQuery } from '@shared/models/history'
 import type { SafeEditPlan, RowChanges } from '@shared/models/explorer'
+import type { ApplyDesignRequest } from '@shared/design/tableDesign'
 import type { ConnectionGroup } from '@shared/models/connection'
 
 export interface AppServices {
@@ -164,6 +165,11 @@ export function registerIpc(services: AppServices): void {
   handle(IPC.explorerForeignKeys, async (connectionId: string, tableOids: number[]) =>
     explorer.foreignKeys(connectionId, tableOids)
   )
+  handle(IPC.designLoad, async (connectionId: string, target: { schema: string; table: string }) =>
+    explorer.design(connectionId, target)
+  )
+  handle(IPC.designApply, async (req: ApplyDesignRequest) => explorer.applyDesign(req))
+  handle(IPC.designCancel, async (applyId: string) => explorer.cancelDesign(applyId))
 
   // -- transactions --------------------------------------------------------
   handle(IPC.txnStatus, async (connectionId: string) => transactions.status(connectionId))

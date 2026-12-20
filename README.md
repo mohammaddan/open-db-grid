@@ -218,6 +218,20 @@ into the table with `COPY` in one transaction — if any row fails, nothing is a
 error names the file line and column. Inside an open transaction the import joins it. Imported
 ids move the table's sequence forward. About 1M rows in 2 s on a local server.
 
+**Table designer**: **Edit** in a table's structure view, right-click a table → **Edit Table…**,
+or right-click a schema / its Tables folder → **New Table…** (both are in the command palette
+too). Add, rename and drop columns; change a type (with an optional `USING` conversion),
+default, NOT NULL or comment; add primary keys, unique, check and foreign-key constraints;
+create, rename and drop indexes (unique, method, partial `WHERE`). **Review SQL** shows exactly
+what will run, with warnings for changes that lock or rewrite a large table. **Apply** runs it
+in one transaction — a failure changes nothing and names the statement — or **Open in editor**
+copies it as a script. A rename is always a `RENAME`, never a drop and re-add, and nothing uses
+`CASCADE`. Applying refuses if someone changed the table since the designer loaded it, and gives
+up after a few seconds (adjustable) if another session holds a lock on the table. On a table
+with rows, new indexes can be built `CONCURRENTLY` and new foreign keys checked after the
+commit, so writes are blocked only briefly. Inside an open transaction the change joins it.
+Drops and type changes follow Settings → Safety; read-only connections cannot change tables.
+
 **Settings** (`Ctrl+,`, the gear in the toolbar, or the command palette): editor font and tab
 size, rows per page and the "load more" row limit, SQL formatting with a live preview, safety
 confirmations, keyboard shortcuts, theme and updates. Changes apply immediately.
@@ -232,10 +246,10 @@ Hints in the toolbar, tooltips and command palette always show the keys in effec
 ## 9. Running the tests
 
 ```bash
-npm run test:unit                    # 184 unit tests (no external deps)
+npm run test:unit                    # 199 unit tests (no external deps)
 
 npm run db:up                        # dockerized PostgreSQL 16 on 127.0.0.1:54329
-npm run test:integration             # 97 tests against the real server
+npm run test:integration             # 108 tests against the real server
 npm run db:down
 
 npm test                             # everything (integration auto-skips if no DB,
@@ -253,8 +267,8 @@ verifies the real main process boots, the IPC bridge is present, and React mount
 
 ## 10. Keyboard shortcuts
 
-Configurable through the shortcuts registry (`src/renderer/src/lib/shortcuts.ts`); the command
-palette (`Ctrl+Shift+P`) lists every action with its binding.
+Defaults below; change them in Settings → Shortcuts. The command palette (`Ctrl+Shift+P`)
+lists every action with its current keys.
 
 | Action | Keys |
 |---|---|
@@ -262,7 +276,7 @@ palette (`Ctrl+Shift+P`) lists every action with its binding.
 | Execute entire script | `Ctrl+Shift+Enter` |
 | Execute selected SQL | `Ctrl+Alt+Enter` |
 | EXPLAIN selected statement | `Ctrl+Shift+E` |
-| EXPLAIN ANALYZE | palette action |
+| EXPLAIN ANALYZE | `Ctrl+Shift+A` |
 | Format SQL | `Ctrl+Shift+F` |
 | New query tab | `Ctrl+T` |
 | Close tab | `Ctrl+W` |
@@ -272,6 +286,7 @@ palette (`Ctrl+Shift+P`) lists every action with its binding.
 | Refresh explorer | `Ctrl+Shift+R` |
 | Query history | `Ctrl+Shift+H` |
 | Begin / Commit / Rollback | toolbar + palette |
+| Edit table / New table | palette + explorer menu |
 | Settings | `Ctrl+,` |
 
 ## 11. Known limitations
@@ -292,7 +307,9 @@ palette (`Ctrl+Shift+P`) lists every action with its binding.
   without `ORDER BY` may return rows in a different order.
 - Large unfiltered tables (≥ 200k rows) show an estimated total (≈) from table statistics.
 - Jumping to a very deep page of a huge table is slow (`OFFSET` paging).
-- Keyboard shortcuts are fixed (no rebinding UI yet).
+- The table designer covers columns, keys, checks and indexes; partitions, triggers, policies,
+  storage options and column order are not edited there (column order cannot change in
+  PostgreSQL without recreating the table).
 - Linux builds only (AppImage, .deb); macOS and Windows packages are not published yet.
 - Single-window workspace (no detachable result panes).
 
@@ -300,7 +317,7 @@ palette (`Ctrl+Shift+P`) lists every action with its binding.
 
 1. **MySQL driver** (+ SQLite for local files) — the registry and shared SQL utilities already
    parameterize by dialect.
-2. **Table designer** (visual ALTER: columns/constraints/indexes) and a **schema diff** view.
+2. **Schema diff** view (compare two schemas or databases, generate the migration).
 3. **Connection color/tag-driven chrome** — e.g. auto-tint the whole window frame for
    production-tagged connections.
 4. **Multi-statement "Run as one transaction" toggle** and savepoints per script block.

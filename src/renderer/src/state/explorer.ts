@@ -18,6 +18,8 @@ interface ExplorerState {
   expand: (connId: string, key: string) => Promise<void>
   loadChildren: (connId: string, parentKey: string, forceRefresh?: boolean) => Promise<ExplorerNode[]>
   refresh: (connId: string, parentKey?: string) => Promise<void>
+  /** reloads every branch of the connection that is loaded (after a schema change) */
+  refreshLoaded: (connId: string) => Promise<void>
   clearForConnection: (connId: string) => void
   clearCache: (connId: string) => void
 }
@@ -100,6 +102,20 @@ export const useExplorerStore = create<ExplorerState>((set, get) => ({
     // refresh the whole tree root as well as the requested branch
     await get().loadChildren(connId, parentKey ?? '', true)
     if (parentKey) await get().loadChildren(connId, '', true)
+  },
+
+  async refreshLoaded(connId) {
+    const prefix = connId + ':'
+    const parents = Object.keys(get().childrenByKey)
+      .filter((k) => k.startsWith(prefix))
+      .map((k) => k.slice(prefix.length))
+    // one at a time: loadChildren tracks a single loading key; root first
+    parents.sort((a, b) => a.length - b.length)
+    for (const parent of parents) {
+      await get()
+        .loadChildren(connId, parent, true)
+        .catch(() => undefined)
+    }
   },
 
   clearForConnection(connId) {

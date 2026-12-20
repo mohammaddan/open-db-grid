@@ -111,6 +111,29 @@ export const actions: Record<ActionId, { title: string; run: () => void }> = {
       }
     }
   },
+  editTable: {
+    title: 'Edit Table…',
+    run: () => {
+      const tab = useEditorStore.getState().tabs.find((t) => t.id === activeTabId())
+      if (tab?.kind === 'browse' && tab.connectionId && tab.browseTarget) {
+        useUiStore.getState().openDesigner({ connectionId: tab.connectionId, ...tab.browseTarget })
+      } else {
+        useUiStore.getState().pushToast('info', 'Open a table tab first, or right-click a table in the explorer → Edit Table…')
+      }
+    }
+  },
+  newTable: {
+    title: 'New Table…',
+    run: () => {
+      const tab = useEditorStore.getState().tabs.find((t) => t.id === activeTabId())
+      const connectionId = tab?.connectionId ?? useExplorerStore.getState().activeConnectionId
+      if (!connectionId) {
+        useUiStore.getState().pushToast('info', 'Open a connection first.')
+        return
+      }
+      useUiStore.getState().openDesigner({ connectionId, schema: tab?.browseTarget?.schema ?? 'public' })
+    }
+  },
   settings: {
     title: 'Open Settings',
     run: () => useUiStore.getState().openSettings()
@@ -286,6 +309,7 @@ export function setupShortcuts(): Array<() => void> {
       else if (ui.confirm) ui.dismissConfirm()
       else if (ui.settingsOpen) ui.closeSettings()
       else if (ui.importDialog) ui.closeImport()
+      else if (ui.designDialog) ui.closeDesigner()
     }
   }
   window.addEventListener('keydown', onCapture, true)

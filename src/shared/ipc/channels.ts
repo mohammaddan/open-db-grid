@@ -35,6 +35,9 @@ export const IPC = {
   explorerStructure: 'explorer:structure',
   explorerSearchTables: 'explorer:search-tables',
   explorerForeignKeys: 'explorer:foreign-keys',
+  designLoad: 'design:load',
+  designApply: 'design:apply',
+  designCancel: 'design:cancel',
   // transactions -----------------------------------------------------------
   txnStatus: 'txn:status',
   txnBegin: 'txn:begin',

@@ -9,6 +9,7 @@ import type {
 import type { ExecuteRequest, ExplainRequest, ExportRequest } from '@shared/models/result'
 import type { ExplorerChildrenRequest, BrowseTarget } from '@shared/models/explorer'
 import type { SafeEditPlan, RowChanges } from '@shared/models/explorer'
+import type { ApplyDesignRequest } from '@shared/design/tableDesign'
 import type { AppSettings, SettingsPatch } from '@shared/models/settings'
 import type { UpdateState } from '@shared/models/updates'
 import type { ImportPreviewRequest, ImportProgress, ImportRequest } from '@shared/models/importData'
@@ -80,6 +81,11 @@ const api: RendererApi = {
       call(IPC.explorerSearchTables, connectionId, query),
     foreignKeys: (connectionId: string, tableOids: number[]) =>
       call(IPC.explorerForeignKeys, connectionId, tableOids)
+  },
+  design: {
+    load: (connectionId: string, target: BrowseTarget) => call(IPC.designLoad, connectionId, target),
+    apply: (req: ApplyDesignRequest) => call(IPC.designApply, req),
+    cancel: (applyId: string) => call(IPC.designCancel, applyId)
   },
   txn: {
     status: (connectionId: string) => call(IPC.txnStatus, connectionId),

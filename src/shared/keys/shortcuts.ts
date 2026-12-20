@@ -22,7 +22,9 @@ export const ACTION_IDS = [
   'explainAnalyze',
   'settings',
   'importData',
-  'openPlan'
+  'openPlan',
+  'editTable',
+  'newTable'
 ] as const
 
 export type ActionId = (typeof ACTION_IDS)[number]
@@ -49,6 +51,8 @@ export const DEFAULT_SHORTCUTS: Record<ActionId, string[]> = {
   explainAnalyze: ['Ctrl+Shift+A'],
   settings: ['Ctrl+,'],
   importData: [],
+  editTable: [],
+  newTable: [],
   openPlan: []
 }
 

@@ -11,6 +11,7 @@ import {
   Key,
   Layers,
   ArrowLeft,
+  Pencil,
   Search
 } from 'lucide-react'
 import type { TableStructureInfo, BrowseTarget } from '@shared/models/explorer'
@@ -35,6 +36,7 @@ export function TableStructureView(props: Props): JSX.Element {
   const [copiedDdl, setCopiedDdl] = useState(false)
   const [copiedIndex, setCopiedIndex] = useState<string | null>(null)
 
+  const designVersion = useUiStore((s) => s.designVersion)
   const openBrowse = useEditorStore((s) => s.openBrowse)
   const setViewMode = useEditorStore((s) => s.setViewMode)
 
@@ -54,7 +56,7 @@ export function TableStructureView(props: Props): JSX.Element {
 
   useEffect(() => {
     void fetchStructure()
-  }, [connectionId, target.schema, target.table])
+  }, [connectionId, target.schema, target.table, designVersion])
 
   const copyToClipboard = async (text: string, onDone: () => void) => {
     try {
@@ -126,6 +128,16 @@ export function TableStructureView(props: Props): JSX.Element {
         <div className="spacer" />
 
         <div className="structure-actions">
+          {structure?.kind === 'table' && (
+            <button
+              className="btn icon-btn"
+              onClick={() => useUiStore.getState().openDesigner({ connectionId, schema: target.schema, table: target.table })}
+              title="Edit columns, keys and indexes"
+            >
+              <Pencil size={12} />
+              <span>Edit</span>
+            </button>
+          )}
           <button
             className="btn icon-btn"
             onClick={() => void fetchStructure()}

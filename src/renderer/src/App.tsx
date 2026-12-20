@@ -15,6 +15,7 @@ import { ConnectionFormDialog } from './components/ConnectionFormDialog'
 import { Toasts } from './components/Toasts'
 import { SettingsDialog } from './components/SettingsDialog'
 import { ImportDialog } from './components/ImportDialog'
+import { TableDesigner } from './components/TableDesigner'
 import { useConnectionsStore } from './state/connections'
 import { useSettingsStore } from './state/settings'
 import { useUpdatesStore } from './state/updates'
@@ -75,6 +76,7 @@ export function App(): JSX.Element {
       <ConnectionFormDialog />
       <SettingsDialog />
       <ImportDialog />
+      <TableDesigner />
       <ConfirmDialog />
       <PromptDialog />
       <Toasts />

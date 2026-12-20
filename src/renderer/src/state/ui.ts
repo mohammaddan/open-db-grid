@@ -30,6 +30,13 @@ export interface ImportDialogRequest {
   target: { schema: string; table: string }
 }
 
+export interface DesignDialogRequest {
+  connectionId: string
+  schema: string
+  /** undefined: create a new table in the schema */
+  table?: string
+}
+
 interface UiState {
   paletteOpen: boolean
   historyOpen: boolean
@@ -38,6 +45,13 @@ interface UiState {
   importDialog: ImportDialogRequest | null
   /** an import is running: the dialog must stay open */
   importBusy: boolean
+  designDialog: DesignDialogRequest | null
+  /** a table change is running: the designer must stay open */
+  designBusy: boolean
+  /** the designer has edits that were not applied: closing asks first */
+  designDirty: boolean
+  /** bumped after the designer changed a table, so structure views reload */
+  designVersion: number
   confirm: ConfirmRequest | null
   prompt: PromptRequest | null
   toasts: Toast[]
@@ -56,6 +70,11 @@ interface UiState {
   openImport: (req: ImportDialogRequest) => void
   closeImport: () => void
   setImportBusy: (busy: boolean) => void
+  openDesigner: (req: DesignDialogRequest) => void
+  closeDesigner: () => void
+  setDesignBusy: (busy: boolean) => void
+  setDesignDirty: (dirty: boolean) => void
+  bumpDesignVersion: () => void
   requestConfirm: (req: ConfirmRequest) => void
   dismissConfirm: () => void
   requestPrompt: (req: PromptRequest) => void
@@ -73,6 +92,10 @@ export const useUiStore = create<UiState>((set) => ({
   settingsOpen: false,
   importDialog: null,
   importBusy: false,
+  designDialog: null,
+  designBusy: false,
+  designDirty: false,
+  designVersion: 0,
   confirm: null,
   prompt: null,
   toasts: [],
@@ -91,6 +114,24 @@ export const useUiStore = create<UiState>((set) => ({
   openImport: (req) => set({ importDialog: req, paletteOpen: false }),
   closeImport: () => set((s) => (s.importBusy ? {} : { importDialog: null })),
   setImportBusy: (busy) => set({ importBusy: busy }),
+  openDesigner: (req) => set({ designDialog: req, paletteOpen: false }),
+  closeDesigner: () =>
+    set((s) => {
+      if (s.designBusy) return {}
+      if (!s.designDirty) return { designDialog: null }
+      return {
+        confirm: {
+          title: 'Discard your table changes?',
+          message: 'Your edits in the table designer have not been applied.',
+          confirmLabel: 'Discard',
+          danger: true,
+          onConfirm: () => set({ designDialog: null, designDirty: false })
+        }
+      }
+    }),
+  setDesignBusy: (busy) => set({ designBusy: busy }),
+  setDesignDirty: (dirty) => set({ designDirty: dirty }),
+  bumpDesignVersion: () => set((s) => ({ designVersion: s.designVersion + 1 })),
   requestConfirm: (req) => set({ confirm: req }),
   dismissConfirm: () => set({ confirm: null }),
   requestPrompt: (req) => set({ prompt: req }),

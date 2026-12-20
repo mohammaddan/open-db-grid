@@ -67,6 +67,14 @@ import {
 import { streamExport } from './postgresExport'
 import { cancelRunningQuery } from './postgresCancel'
 import { copyFileIntoTable, type CopyFileInput } from './postgresImport'
+import { loadTableDesign } from './postgresDesign'
+import {
+  designFingerprint,
+  type ApplyDesignRequest,
+  type ApplyDesignResult,
+  type LoadedTableDesign
+} from '@shared/design/tableDesign'
+import { quoteLiteral } from '@shared/sql/filters'
 import { quoteIdent } from '@shared/import/parse'
 import { formatPlanText, parsePlanJson } from '@shared/plan/plan'
 import type { ImportResult } from '@shared/models/importData'
@@ -185,6 +193,8 @@ export class PostgresDriverSession implements DriverSession {
   private countJobs = new Map<string, CountJob>()
   /** running imports, by import id */
   private imports = new Map<string, ImportRun>()
+  /** table designer runs; same cancel phases as an import (no 'copy') */
+  private designs = new Map<string, ImportRun>()
   private inFlight = new Map<string, PoolClient>()
   /** every connection currently taken from the pool, so disconnecting can close them */
   private leases = new Set<Lease>()
@@ -1179,6 +1189,163 @@ async tableColumns(schema: string, table: string): Promise<TableColumnMeta[]> {
     })
   }
 
+  async tableDesign(schema: string, table: string): Promise<LoadedTableDesign | null> {
+    const lease = await this.checkout()
+    try {
+      return await loadTableDesign(lease.client, schema, table)
+    } catch (err) {
+      throw toQueryErrorInfo(err)
+    } finally {
+      lease.release()
+    }
+  }
+
+  /**
+   * Runs exactly the statements the user reviewed, in one transaction (a
+   * savepoint inside the user's own), after checking the table is still the
+   * one the plan was built from. Steps that cannot run in a transaction
+   * (CREATE INDEX CONCURRENTLY, VALIDATE CONSTRAINT) follow the commit.
+   */
+  async applyTableDesign(req: ApplyDesignRequest): Promise<ApplyDesignResult> {
+    if (this.readOnly) {
+      throw new DatabaseError({ message: 'This connection is read-only — changing tables is not allowed.', sqlState: '25006' })
+    }
+    const startedAt = Date.now()
+    const run: ImportRun = { controller: new AbortController(), phase: 'prepare', cancelled: false }
+    this.designs.set(req.applyId, run)
+    const cancelledError = (): DatabaseError =>
+      new DatabaseError({ message: 'Cancelled. The table was not changed.', code: 'ODG_DESIGN_CANCELLED' })
+    const step = async (phase: ImportRun['phase']): Promise<void> => {
+      await run.cancelling
+      if (run.cancelled) throw cancelledError()
+      run.phase = phase
+    }
+    // never 0: in PostgreSQL that means wait forever
+    const lockMs = Math.max(1000, Math.round(Number(req.lockTimeoutMs) || 0))
+    const lease = await this.checkout()
+    const client = lease.client
+    const inUserTxn = !lease.owned
+    let begun = false
+    let broken = false
+    let current = -1
+    try {
+      if (inUserTxn && req.after.length) {
+        throw new DatabaseError({
+          message:
+            'Building an index concurrently and checking a foreign key later run after a commit, so they cannot run inside your open transaction. Turn them off, or commit first.'
+        })
+      }
+      await step('prepare')
+      await client.query(inUserTxn ? 'SAVEPOINT odg_design' : 'BEGIN')
+      begun = true
+      run.client = client
+      const previousLock = inUserTxn
+        ? (await client.query<{ v: string }>(`SELECT current_setting('lock_timeout') AS v`)).rows[0]?.v
+        : undefined
+      // an ALTER queued behind a long query would block every reader of the table
+      await client.query(`SET LOCAL lock_timeout = ${lockMs}`)
+
+      if (req.table) {
+        const now = await loadTableDesign(client, req.schema, req.table)
+        if (!now || designFingerprint(now.design) !== req.fingerprint) {
+          throw new DatabaseError({
+            message: now
+              ? `${req.schema}.${req.table} was changed since the designer opened it. Reload the designer to see its current state.`
+              : `${req.schema}.${req.table} no longer exists. Reload the designer.`,
+            code: 'ODG_DESIGN_STALE'
+          })
+        }
+      }
+      for (let i = 0; i < req.statements.length; i++) {
+        await step('statement')
+        current = i
+        await client.query(req.statements[i].sql)
+      }
+      current = -1
+      await step('finish')
+      if (inUserTxn) {
+        await client.query(`SET LOCAL lock_timeout = ${quoteLiteral(previousLock ?? '0')}`)
+        await client.query('RELEASE SAVEPOINT odg_design')
+      } else {
+        await client.query('COMMIT')
+      }
+      begun = false
+      this.metadataCache.clear()
+      this.browseCounts.clear()
+
+      // after the commit: one statement at a time, each in its own implicit transaction
+      let afterDone = 0
+      let afterError: ApplyDesignResult['afterError']
+      if (req.after.length) {
+        // no lock timeout here: CREATE INDEX CONCURRENTLY waits for every open
+        // transaction to finish, and these steps never block reads or writes
+        try {
+          for (const st of req.after) {
+            try {
+              await step('statement')
+              await client.query(st.sql)
+              afterDone++
+            } catch (err) {
+              run.phase = 'finish'
+              await run.cancelling
+              const message = run.cancelled ? 'Cancelled.' : toQueryErrorInfo(err).message
+              afterError = { sql: st.sql, message }
+              // a failed CONCURRENTLY build leaves an invalid index behind
+              if (st.op === 'create-index-concurrently' && st.indexName) {
+                await client
+                  .query(
+                    `SELECT format('DROP INDEX %I.%I', n.nspname, c.relname) AS stmt
+                       FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace JOIN pg_index x ON x.indexrelid = c.oid
+                      WHERE n.nspname = $1 AND c.relname = $2 AND NOT x.indisvalid`,
+                    [req.schema, st.indexName]
+                  )
+                  .then(async (r) => {
+                    if (r.rows[0]) await client.query(String((r.rows[0] as { stmt: string }).stmt))
+                  })
+                  .catch(() => undefined)
+              }
+              break
+            }
+          }
+        } finally {
+          this.metadataCache.clear()
+        }
+      }
+      return { durationMs: Date.now() - startedAt, inTransaction: inUserTxn, afterDone, afterError }
+    } catch (err) {
+      run.phase = 'finish'
+      await run.cancelling
+      if (begun) {
+        try {
+          if (inUserTxn) {
+            await client.query('ROLLBACK TO SAVEPOINT odg_design')
+            await client.query('RELEASE SAVEPOINT odg_design')
+          } else {
+            await client.query('ROLLBACK')
+          }
+        } catch {
+          broken = true
+        }
+      }
+      if (run.cancelled) throw cancelledError()
+      const info = err instanceof DatabaseError ? err.info : describeDesignError(toQueryErrorInfo(err))
+      throw new DatabaseError(current >= 0 ? { ...info, statementIndex: current } : info)
+    } finally {
+      this.designs.delete(req.applyId)
+      lease.release(broken)
+    }
+  }
+
+  async cancelTableDesign(applyId: string): Promise<void> {
+    const run = this.designs.get(applyId)
+    if (!run || run.cancelled || run.phase === 'finish') return
+    run.cancelled = true
+    if (run.phase === 'statement' && run.client) {
+      run.cancelling = this.cancelOn(run.client).catch(() => undefined)
+      await run.cancelling
+    }
+  }
+
   async tableStructure(schema: string, table: string): Promise<TableStructureInfo> {
     const lease = await this.checkout()
     const client = lease.client
@@ -1532,4 +1699,16 @@ function shiftPosition(info: QueryErrorInfo, prefixLength: number): QueryErrorIn
   if (info.position === undefined) return info
   const position = info.position - prefixLength
   return { ...info, position: position > 0 ? position : undefined }
+}
+
+/** a lock timeout reads as a busy table, not as a raw error */
+function describeDesignError(info: QueryErrorInfo): QueryErrorInfo {
+  if (info.sqlState === '55P03') {
+    return {
+      ...info,
+      message: 'The table is busy: another session holds a lock on it, so nothing was changed. Try again when it is free.',
+      detail: info.message
+    }
+  }
+  return info
 }

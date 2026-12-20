@@ -168,6 +168,11 @@ interface EditorState {
   /** called after a connection was re-pointed from oldDb to newDb */
   onDatabaseSwitched: (connectionId: string, oldDb: string, newDb: string) => void
   reloadBrowse: (tabId: string) => Promise<void>
+  /**
+   * The table designer changed a table: its tabs follow a rename, drop filters
+   * on columns that may be gone, and reload.
+   */
+  afterTableChanged: (connectionId: string, schema: string, from: string, to: string, columnsChanged: boolean) => void
   /** lets table tabs that never loaded try once more (the connection was opened or edited) */
   retryFailedLoads: (connectionId: string) => void
   setFilters: (tabId: string, filters: FilterCondition[]) => void
@@ -327,6 +332,25 @@ export const useEditorStore = create<EditorState>((set, get) => ({
       t.connectionId === connectionId && t.kind === 'browse' && !t.result && !t.running && t.error !== null
     if (!get().tabs.some(failed)) return
     set((s) => ({ tabs: s.tabs.map((t) => (failed(t) ? { ...t, error: null } : t)) }))
+  },
+
+  afterTableChanged(connectionId, schema, from, to, columnsChanged) {
+    const ids: string[] = []
+    set((s) => ({
+      tabs: s.tabs.map((t) => {
+        if (t.connectionId !== connectionId || t.browseTarget?.schema !== schema || t.browseTarget.table !== from) return t
+        ids.push(t.id)
+        const browseTarget = { ...t.browseTarget, table: to }
+        return {
+          ...t,
+          browseTarget,
+          title: t.title === from ? to : t.title,
+          sql: from === to ? t.sql : `SELECT * FROM "${schema.replace(/"/g, '""')}"."${to.replace(/"/g, '""')}"`,
+          ...(columnsChanged ? { filters: [], appliedFilters: [] } : {})
+        }
+      })
+    }))
+    for (const id of ids) void get().reloadBrowse(id)
   },
 
   async reloadBrowse(tabId) {

@@ -13,6 +13,7 @@ import type {
 import type { ExecuteResult, RelationForeignKey } from '@shared/models/result'
 import type { ExploreSource } from '@shared/models/explorer'
 import { ConnectionService } from './ConnectionService'
+import type { ApplyDesignRequest, ApplyDesignResult, LoadedTableDesign } from '@shared/design/tableDesign'
 
 export class ExplorerService {
   constructor(private readonly connections: ConnectionService) {}
@@ -44,6 +45,29 @@ export class ExplorerService {
   async structure(connectionId: string, target: BrowseTarget): Promise<TableStructureInfo> {
     const session = await this.connections.ensureSession(connectionId)
     return session.tableStructure(target.schema, target.table)
+  }
+
+  async design(connectionId: string, target: BrowseTarget): Promise<LoadedTableDesign | null> {
+    const session = await this.connections.ensureSession(connectionId)
+    return session.tableDesign(target.schema, target.table)
+  }
+
+  private applying = new Map<string, string>()
+
+  async applyDesign(req: ApplyDesignRequest): Promise<ApplyDesignResult> {
+    const session = await this.connections.ensureSession(req.connectionId)
+    this.applying.set(req.applyId, req.connectionId)
+    try {
+      return await session.applyTableDesign(req)
+    } finally {
+      this.applying.delete(req.applyId)
+    }
+  }
+
+  async cancelDesign(applyId: string): Promise<void> {
+    const connectionId = this.applying.get(applyId)
+    if (!connectionId || !this.connections.isOpen(connectionId)) return
+    await this.connections.getSession(connectionId).cancelTableDesign(applyId)
   }
 
   async foreignKeys(connectionId: string, tableOids: number[]): Promise<RelationForeignKey[]> {
