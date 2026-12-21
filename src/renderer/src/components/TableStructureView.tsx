@@ -18,6 +18,7 @@ import type { TableStructureInfo, BrowseTarget } from '@shared/models/explorer'
 import { useEditorStore } from '@renderer/state/editor'
 import { useUiStore } from '@renderer/state/ui'
 import { extractApiError } from '@renderer/lib/api'
+import { ENGINE_LABELS, useEngine } from '@renderer/lib/engine'
 
 interface Props {
   tabId: string
@@ -28,6 +29,7 @@ interface Props {
 
 export function TableStructureView(props: Props): JSX.Element {
   const { tabId, connectionId, target, onBackToData } = props
+  const engine = useEngine(connectionId)
   const [loading, setLoading] = useState(true)
   const [error, setError] = useState<string | null>(null)
   const [structure, setStructure] = useState<TableStructureInfo | null>(null)
@@ -128,7 +130,7 @@ export function TableStructureView(props: Props): JSX.Element {
         <div className="spacer" />
 
         <div className="structure-actions">
-          {structure?.kind === 'table' && (
+          {structure?.kind === 'table' && engine !== 'mysql' && (
             <button
               className="btn icon-btn"
               onClick={() => useUiStore.getState().openDesigner({ connectionId, schema: target.schema, table: target.table })}
@@ -407,7 +409,7 @@ export function TableStructureView(props: Props): JSX.Element {
             {activeSubTab === 'ddl' && (
               <div className="structure-tab-pane ddl-pane">
                 <div className="ddl-header">
-                  <span className="ddl-label">PostgreSQL DDL Definition:</span>
+                  <span className="ddl-label">{ENGINE_LABELS[engine]} DDL Definition:</span>
                   <button className="btn icon-btn" onClick={handleCopyDdl}>
                     {copiedDdl ? <Check size={12} color="var(--success)" /> : <Copy size={12} />}
                     <span>{copiedDdl ? 'Copied!' : 'Copy Script'}</span>

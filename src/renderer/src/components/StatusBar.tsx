@@ -101,7 +101,7 @@ export function StatusBar(): JSX.Element {
             />
             <strong style={{ color: 'var(--fg)' }}>{conn?.name}</strong>
             {info.serverVersion ? (
-              <span style={{ color: 'var(--fg-dim)' }}>· PG {info.serverVersion.split(' ')[1] ?? info.serverVersion}</span>
+              <span style={{ color: 'var(--fg-dim)' }}>· {shortVersion(info.serverVersion)}</span>
             ) : ''}
           </>
         ) : conn ? (
@@ -236,4 +236,11 @@ function colorDot(connectionId: string): string {
     pink: '#ec4899'
   }
   return palette[conn.color] ?? palette.slate
+}
+
+/** "PostgreSQL 16.4 on x86_64…" → "PG 16.4"; "MySQL 8.4.13 (…)" → "MySQL 8.4.13" */
+function shortVersion(version: string): string {
+  const [name, number] = version.split(' ')
+  if (/^mysql$/i.test(name ?? '')) return `MySQL ${number ?? ''}`.trim()
+  return `PG ${number ?? version}`
 }

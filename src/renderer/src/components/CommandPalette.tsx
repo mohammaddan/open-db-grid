@@ -27,6 +27,9 @@ import {
   TableProperties
 } from 'lucide-react'
 import { useSettingsStore } from '@renderer/state/settings'
+import { useEditorStore } from '@renderer/state/editor'
+import { useExplorerStore } from '@renderer/state/explorer'
+import { supports, useEngine, type EngineFeature } from '@renderer/lib/engine'
 import { AVAILABLE_THEMES } from '@shared/models/settings'
 
 const PALETTE_ACTIONS: ActionId[] = [
@@ -54,6 +57,17 @@ const PALETTE_ACTIONS: ActionId[] = [
   'openPlan',
   'settings'
 ]
+
+/** actions an engine may lack (MySQL phase 1): left out of the palette there */
+const ACTION_FEATURE: Partial<Record<ActionId, EngineFeature>> = {
+  explain: 'explain',
+  explainAnalyze: 'explain',
+  importData: 'import',
+  toggleOneTransaction: 'scriptTransaction',
+  editTable: 'designer',
+  newTable: 'designer',
+  compareSchemas: 'diff'
+}
 
 const ACTION_ICONS: Record<string, ReactNode> = {
   newQuery: <Plus size={14} />,
@@ -120,9 +134,18 @@ export function CommandPalette(): JSX.Element | null {
     }
   }, [open])
 
+  // the connection the palette's actions would act on
+  const connectionId = useEditorStore((s) => s.tabs.find((t) => t.id === s.activeId)?.connectionId) ?? null
+  const explorerConnId = useExplorerStore((s) => s.activeConnectionId)
+  const engine = useEngine(connectionId ?? explorerConnId)
+
   const commands = useMemo(() => {
+    const target = connectionId ?? explorerConnId
     const all = [
-      ...PALETTE_ACTIONS.map((id) => ({
+      ...PALETTE_ACTIONS.filter((id) => {
+        const feature = ACTION_FEATURE[id]
+        return !feature || supports(target, feature)
+      }).map((id) => ({
         title: actions[id].title,
         hint: shortcutLabel(id) || undefined,
         icon: ACTION_ICONS[id] ?? <Terminal size={14} />,
@@ -133,8 +156,8 @@ export function CommandPalette(): JSX.Element | null {
     const q = query.trim().toLowerCase()
     if (!q) return all
     return all.filter((c) => c.title.toLowerCase().includes(q))
-    // open: keys may have changed in Settings since last time
-  }, [query, open])
+    // open: keys may have changed in Settings since last time; engine: which actions apply
+  }, [query, open, engine, connectionId, explorerConnId])
 
   if (!open) return null
 

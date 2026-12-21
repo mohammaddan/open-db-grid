@@ -25,11 +25,27 @@ jobs:
           --health-interval 2s
           --health-timeout 2s
           --health-retries 30
+      mysql:
+        image: mysql:8.4
+        env:
+          MYSQL_ROOT_PASSWORD: odg
+          MYSQL_USER: odg
+          MYSQL_PASSWORD: odg
+          MYSQL_DATABASE: odg_test
+        ports:
+          - 33069:3306
+        options: >-
+          --health-cmd "mysql -h127.0.0.1 -uodg -podg -e 'SELECT 1' odg_test"
+          --health-interval 2s
+          --health-timeout 3s
+          --health-retries 60
 
     env:
       ODG_TEST_PG_URL: postgresql://odg:odg@127.0.0.1:54329/odg_test
       # an unreachable database must fail the run, not skip the suites
       REQUIRE_PG: '1'
+      ODG_TEST_MYSQL_URL: mysql://odg:odg@127.0.0.1:33069/odg_test
+      REQUIRE_MYSQL: '1'
 
     steps:
       - uses: actions/checkout@v4
@@ -42,4 +58,7 @@ jobs:
       - run: npm ci
       - run: npm run typecheck
       - run: npm run test:unit
+      # as scripts/dev-mysql.sh does: the tests create routines and triggers, and kill their own queries
+      - name: Grant the MySQL test user
+        run: docker exec ${{ job.services.mysql.id }} mysql -uroot -podg -e "GRANT ALL PRIVILEGES ON *.* TO 'odg'@'%' WITH GRANT OPTION; FLUSH PRIVILEGES;"
       - run: npm run test:integration

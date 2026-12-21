@@ -7,8 +7,13 @@
 
 import { classifyStatement, sqlTokens, type ClassifiedStatement, type StatementKind } from './classifier'
 import type { ProtectionSettings } from '@shared/models/settings'
+import type { SqlDialect } from './dialect'
+
+const NOT_COLUMN = new Set(['CONSTRAINT', 'INDEX', 'KEY', 'PRIMARY', 'FOREIGN', 'CHECK'])
 
 export interface SafetyContext {
+  /** how the statements are read (MySQL: # comments, backticks); PostgreSQL by default */
+  dialect?: SqlDialect
   readOnly: boolean
   production: boolean
   protection: ProtectionSettings
@@ -34,20 +39,20 @@ const HARMLESS = new Set<StatementKind>(['SELECT', 'SHOW', 'EXPLAIN', 'BEGIN', '
  * EXPLAIN ANALYZE executes the statement it explains; classify that inner
  * statement instead of the EXPLAIN wrapper.
  */
-function effectiveClassification(text: string): ClassifiedStatement {
-  const c = classifyStatement(text)
+function effectiveClassification(text: string, dialect: SqlDialect): ClassifiedStatement {
+  const c = classifyStatement(text, dialect)
   if (c.kind !== 'EXPLAIN' || !/\bANALY[SZ]E\b/i.test(c.rest)) return c
   const m = /\b(WITH|SELECT|INSERT|UPDATE|DELETE|MERGE|VALUES|TABLE|CREATE|EXECUTE)\b/i.exec(c.rest)
   if (!m) return { ...c, kind: 'UNKNOWN' }
-  return classifyStatement(c.rest.slice(m.index))
+  return classifyStatement(c.rest.slice(m.index), dialect)
 }
 
 /**
  * ALTER TABLE … DROP [COLUMN] x loses data like a DROP does. ALTER COLUMN x
  * DROP DEFAULT and DROP CONSTRAINT do not: only a DROP that starts an action counts.
  */
-export function dropsColumn(text: string): boolean {
-  const t = sqlTokens(text).filter((x) => x !== '--' && x !== '/*').map((x) => x.toUpperCase())
+export function dropsColumn(text: string, dialect: SqlDialect = 'postgresql'): boolean {
+  const t = sqlTokens(text, dialect).filter((x) => x !== '--' && x !== '/*').map((x) => x.toUpperCase())
   if (t[0] !== 'ALTER' || !(t[1] === 'TABLE' || (t[1] === 'FOREIGN' && t[2] === 'TABLE'))) return false
   let i = t[1] === 'TABLE' ? 2 : 3
   if (t[i] === 'IF' && t[i + 1] === 'EXISTS') i += 2
@@ -57,7 +62,8 @@ export function dropsColumn(text: string): boolean {
   if (t[i] === '*') i++
   let depth = 0
   for (let start = true; i < t.length; i++) {
-    if (start && t[i] === 'DROP' && t[i + 1] !== 'CONSTRAINT') return true
+    // DROP CONSTRAINT, and MySQL's DROP INDEX / KEY / PRIMARY KEY / FOREIGN KEY / CHECK, keep the data
+    if (start && t[i] === 'DROP' && !NOT_COLUMN.has(t[i + 1])) return true
     if (t[i] === '(') depth++
     else if (t[i] === ')') depth--
     start = depth === 0 && t[i] === ','
@@ -66,10 +72,11 @@ export function dropsColumn(text: string): boolean {
 }
 
 export function assessStatements(texts: string[], ctx: SafetyContext): SafetyVerdict {
+  const dialect = ctx.dialect ?? 'postgresql'
   const flagged: FlaggedStatement[] = []
   for (let index = 0; index < texts.length; index++) {
     const text = texts[index]
-    const c = effectiveClassification(text)
+    const c = effectiveClassification(text, dialect)
     const at = (reason: string): FlaggedStatement => ({ index, kind: c.kind, text, reason })
 
     if (ctx.readOnly && c.isModifying) {
@@ -87,7 +94,7 @@ export function assessStatements(texts: string[], ctx: SafetyContext): SafetyVer
       }
     }
 
-    const dropColumn = c.kind === 'ALTER' && dropsColumn(text)
+    const dropColumn = c.kind === 'ALTER' && dropsColumn(text, dialect)
     if (ctx.protection.blockDestructiveDDL && dropColumn) {
       return {
         action: 'block',
@@ -102,7 +109,7 @@ export function assessStatements(texts: string[], ctx: SafetyContext): SafetyVer
       flagged.push(
         at(c.isBareDml ? `${c.kind} without a WHERE clause affects every row` : `${c.kind} cannot be undone`)
       )
-    } else if (ctx.production && !HARMLESS.has(c.kind)) {
+    } else if (ctx.production && !HARMLESS.has(c.kind) && c.keyword !== 'USE') {
       // fail closed: unrecognised commands (REINDEX, LOCK, …) also need a yes
       flagged.push(
         at(c.isModifying ? `${c.kind} on a production connection` : `unrecognised command on a production connection`)

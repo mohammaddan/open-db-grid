@@ -20,6 +20,7 @@ import { isReadOnlyBlocked } from '@shared/sql/classifier'
 import { ConnectionService } from './ConnectionService'
 import { HistoryService } from './HistoryService'
 import { DatabaseError, toQueryErrorInfo } from '@main/database/errors'
+import { dialectOfEngine } from '@shared/sql/dialect'
 
 export class QueryService {
   constructor(
@@ -29,7 +30,7 @@ export class QueryService {
 
   async execute(req: ExecuteRequest): Promise<ExecuteResult> {
     const session = await this.connections.ensureSession(req.connectionId)
-    const blocked = isReadOnlyBlocked(req.sql)
+    const blocked = isReadOnlyBlocked(req.sql, dialectOfEngine(session.engine))
     if (blocked.blocked && session.readOnly) {
       throw new DatabaseError({ message: blocked.reason ?? 'Execution blocked on read-only connection.', sqlState: '25006' })
     }
@@ -51,7 +52,7 @@ export class QueryService {
       ? req.statements
           .map((text, index) => ({ text: text.trim(), index }))
           .filter((s) => s.text.length > 0)
-      : splitSqlStatements(req.sql)
+      : splitSqlStatements(req.sql, dialectOfEngine(session.engine))
     if (statements.length === 0) {
       return { kind: 'UTILITY', sql: req.sql, durationMs: 0, message: 'Nothing to execute.' }
     }
@@ -71,9 +72,11 @@ export class QueryService {
     // the grid shows the last statement that returned rows — a trailing
     // ROLLBACK/COMMIT shouldn't hide the SELECT before it
     let lastRows: ExecuteResult | undefined
+    // what the server did besides the statements (MySQL: an implicit commit), kept to the end
+    const warnings: string[] = []
     const startedAt = Date.now()
     for (const stmt of statements) {
-      const classified = classifyStatement(stmt.text)
+      const classified = classifyStatement(stmt.text, dialectOfEngine(session.engine))
       if (session.readOnly && classified.isModifying) {
         throw new DatabaseError({
           message: `Statement ${stmt.index + 1} blocked: "${classified.kind}" modifies data/schema and this connection is read-only.`,
@@ -91,6 +94,7 @@ export class QueryService {
           res.sessionId = undefined
         }
         lastResult = res
+        if (res.warning && !warnings.includes(res.warning)) warnings.push(res.warning)
         if (res.page) lastRows = { ...res, resultStatementIndex: stmt.index }
         await this.record(req.connectionId, stmt.text, res, undefined)
       } catch (err) {
@@ -105,13 +109,14 @@ export class QueryService {
     return {
       ...(lastRows ?? lastResult ?? { kind: 'UTILITY' as const, sql: req.sql, durationMs: 0 }),
       sql: req.sql,
-      durationMs: Date.now() - startedAt
+      durationMs: Date.now() - startedAt,
+      ...(warnings.length ? { warning: warnings.join(' ') } : {})
     }
   }
 
   async explain(req: ExplainRequest): Promise<ExplainResult> {
     const session = await this.connections.ensureSession(req.connectionId)
-    const stmt = splitSqlStatements(req.sql)[0]
+    const stmt = splitSqlStatements(req.sql, dialectOfEngine(session.engine))[0]
     if (!stmt) throw new DatabaseError({ message: 'Nothing to explain.' })
     try {
       return await session.explain(stmt.text, req.analyze)

@@ -23,6 +23,7 @@ import { classifyStatement } from '@shared/sql/classifier'
 import { locateError } from '@shared/sql/errorLocation'
 import { blockStarts, managesOwnTransaction } from '@shared/sql/scriptTransaction'
 import { buildBrowseSql, type FilterCondition } from '@shared/sql/filters'
+import { dialectOf, supports, unsupportedReason } from '@renderer/lib/engine'
 import type { BrowseSort, PageBounds } from '@shared/sql/keyset'
 import type { BrowseOptions } from '@shared/models/explorer'
 import { useUiStore } from './ui'
@@ -432,7 +433,7 @@ export const useEditorStore = create<EditorState>((set, get) => ({
       return
     }
     const filters = filtersArg ?? tab.filters
-    const sql = buildBrowseSql(tab.browseTarget.schema, tab.browseTarget.table, filters)
+    const sql = buildBrowseSql(tab.browseTarget.schema, tab.browseTarget.table, filters, dialectOf(tab.connectionId))
     set((s) => ({
       tabs: s.tabs.map((t) =>
         t.id === tabId ? { ...t, filters, appliedFilters: filters, sql, pageNumber: 1 } : t
@@ -445,7 +446,7 @@ export const useEditorStore = create<EditorState>((set, get) => ({
     const tab = get().tabs.find((t) => t.id === tabId)
     if (!tab || !tab.browseTarget) return
     const sql =
-      buildBrowseSql(tab.browseTarget.schema, tab.browseTarget.table, tab.appliedFilters) +
+      buildBrowseSql(tab.browseTarget.schema, tab.browseTarget.table, tab.appliedFilters, dialectOf(tab.connectionId)) +
       `\nLIMIT ${tab.pageSize ?? defaultPageSize()};`
     const id = get().newQueryTab(tab.connectionId, sql)
     set((s) => ({
@@ -552,7 +553,7 @@ export const useEditorStore = create<EditorState>((set, get) => ({
       title: target.table,
       connectionId,
       database,
-      sql: buildBrowseSql(target.schema, target.table, filters),
+      sql: buildBrowseSql(target.schema, target.table, filters, dialectOf(connectionId)),
       dirty: false,
       running: true,
       result: null,
@@ -845,15 +846,21 @@ async cancelRun(tabId) {
   async explain(tabId, analyze, confirmed = false) {
     const tab = get().tabs.find((t) => t.id === tabId)
     if (!tab?.connectionId) return
+    const why = unsupportedReason(tab.connectionId, 'explain')
+    if (why) {
+      useUiStore.getState().pushToast('info', why)
+      return
+    }
     if (tab.kind === 'browse') {
       useUiStore.getState().pushToast('info', 'Open the SQL Query page to EXPLAIN a statement.')
       return
     }
     const handle = editorHandles.get(tabId)
     const sel = handle ? handle.getSelection() : { from: 0, to: 0, selected: '' }
-    const stmts = statementsForSelection(tab.sql, sel.from, sel.to)
+    const dialect = dialectOf(tab.connectionId)
+    const stmts = statementsForSelection(tab.sql, sel.from, sel.to, dialect)
     if (stmts.length === 0) return
-    const changesData = ['INSERT', 'UPDATE', 'DELETE', 'MERGE'].includes(classifyStatement(stmts[0].text).kind)
+    const changesData = ['INSERT', 'UPDATE', 'DELETE', 'MERGE'].includes(classifyStatement(stmts[0].text, dialect).kind)
     if (analyze && changesData && !confirmed && get().txnState[tab.connectionId] === 'open') {
       useUiStore.getState().requestConfirm({
         title: 'Explain Analyze runs this statement',
@@ -950,11 +957,13 @@ async run(tabId, mode) {
     const handle = editorHandles.get(tabId)
     const sel = handle ? handle.getSelection() : { from: 0, to: 0, selected: '' }
 
+    // MySQL: backticks, # comments, DELIMITER blocks
+    const dialect = dialectOf(tab.connectionId)
     let statements: ReturnType<typeof splitSqlStatements> = []
     if (mode === 'all') {
-      statements = splitSqlStatements(sql)
+      statements = splitSqlStatements(sql, dialect)
     } else {
-      statements = statementsForSelection(sql, sel.from, sel.to)
+      statements = statementsForSelection(sql, sel.from, sel.to, dialect)
     }
     if (statements.length === 0) {
       useUiStore.getState().pushToast('info', 'Nothing to execute.')
@@ -967,7 +976,7 @@ async run(tabId, mode) {
     const settings = useSettingsStore.getState().settings
     const verdict = assessStatements(
       statements.map((x) => x.text),
-      { readOnly, production: conn.production, protection: settings.protection }
+      { dialect, readOnly, production: conn.production, protection: settings.protection }
     )
     // the statements are captured now: confirming runs exactly these, even if
     // the editor text or selection changes while the dialog is open
@@ -975,7 +984,7 @@ async run(tabId, mode) {
     // Run All of more than one statement: one transaction when the tab says so
     const texts = statements.map((x) => x.text)
     const txn =
-      statements.length > 1 && runsAsOneTransaction(tab) && !managesOwnTransaction(texts)
+      statements.length > 1 && supports(connectionId, 'scriptTransaction') && runsAsOneTransaction(tab) && !managesOwnTransaction(texts)
         ? { blocks: blockStarts(sql, statements) }
         : undefined
     const go = (): Promise<void> => runStatements(tabId, connectionId, sql, statements, txn)

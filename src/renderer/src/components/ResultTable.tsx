@@ -609,6 +609,11 @@ export function ResultTable(props: Props): JSX.Element {
         {!tab.running && !tab.error && tab.result?.transaction && (
           <span className="result-meta txn-outcome">{describeOutcome(tab.result.transaction)}</span>
         )}
+        {!tab.running && !tab.error && tab.result?.warning && (
+          <span className="result-meta result-warning" title={tab.result.warning}>
+            {tab.result.warning}
+          </span>
+        )}
 
         {tab.hasMore && tab.kind !== 'browse' && (
           <button

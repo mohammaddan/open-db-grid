@@ -3,6 +3,13 @@
 // double-quoted identifiers, dollar-quoted literals ($$..$$, $tag$..$tag$),
 // line comments (--), nested block comments (/* /* */ */), and SQL-standard
 // function bodies (BEGIN ATOMIC …; …; END), whose semicolons do not split.
+//
+// MySQL mode: backtick identifiers, # comments, backslash escapes in both
+// quote styles, non-nesting block comments, no dollar quotes, `DELIMITER`
+// lines (as in the mysql client), and routine bodies
+// (CREATE PROCEDURE … BEGIN …; …; END) kept whole without one.
+
+import type { SqlDialect } from './dialect'
 
 export interface SplitStatement {
   /** statement text without the trailing semicolon, trimmed */
@@ -22,14 +29,23 @@ const enum St {
   DoubleQuote = 2,
   LineComment = 3,
   BlockComment = 4,
-  DollarTag = 5
+  DollarTag = 5,
+  Backtick = 6
 }
+
+/** a statement that creates a stored routine, whose BEGIN … END body holds semicolons */
+const MYSQL_ROUTINE = /^CREATE\s+(?:OR\s+REPLACE\s+)?(?:DEFINER\s*=\s*(?:`[^`]*`|'[^']*'|"[^"]*"|[^\s@]+)(?:@(?:`[^`]*`|'[^']*'|"[^"]*"|\S+))?\s+)?(?:AGGREGATE\s+)?(?:PROCEDURE|FUNCTION|TRIGGER|EVENT)\b/i
 
 const WORD_START = /[A-Za-z_]/
 const WORD_PART = /[A-Za-z0-9_]/
 
-export function splitSqlStatements(input: string): SplitStatement[] {
+export function splitSqlStatements(input: string, dialect: SqlDialect = 'postgresql'): SplitStatement[] {
+  const mysql = dialect === 'mysql'
   const statements: SplitStatement[] = []
+  /** MySQL: the statement terminator, changed by DELIMITER lines */
+  let delimiter = ';'
+  /** MySQL: depth of BEGIN/CASE … END inside a routine body */
+  let block = 0
   let state = St.Normal
   let depth = 0
   let dollarTag = ''
@@ -40,7 +56,7 @@ export function splitSqlStatements(input: string): SplitStatement[] {
 
   const flush = (end: number, term: string): void => {
     const start = stmtStart
-    const trimmed = start < end ? cleanStatementText(input.slice(start, end)) : ''
+    const trimmed = start < end ? cleanStatementText(input.slice(start, end), dialect) : ''
     if (trimmed.length > 0) {
       statements.push({
         text: trimmed,
@@ -61,6 +77,77 @@ export function splitSqlStatements(input: string): SplitStatement[] {
 
     switch (state) {
       case St.Normal: {
+        if (mysql) {
+          // DELIMITER at the start of a line, between statements: a client command
+          if (
+            block === 0 &&
+            (ch === 'D' || ch === 'd') &&
+            (i === 0 || input[i - 1] === '\n') &&
+            cleanStatementText(input.slice(stmtStart, i), 'mysql') === '' &&
+            /^DELIMITER[ \t]+\S/i.test(input.slice(i, i + 12))
+          ) {
+            const eol = input.indexOf('\n', i)
+            const line = input.slice(i, eol < 0 ? input.length : eol)
+            delimiter = line.replace(/^DELIMITER[ \t]+/i, '').trim().split(/\s+/)[0] || ';'
+            i = eol < 0 ? input.length : eol + 1
+            stmtStart = i
+            break
+          }
+          if (delimiter !== ';' && input.startsWith(delimiter, i)) {
+            flush(i, delimiter)
+            i += delimiter.length
+            break
+          }
+          if (ch === '`') {
+            state = St.Backtick
+            i++
+            break
+          }
+          if (ch === '#') {
+            state = St.LineComment
+            i++
+            break
+          }
+          if (ch === '-' && next === '-' && !/[ \t\r\n]/.test(input[i + 2] ?? '\n')) {
+            // MySQL: `--` starts a comment only before whitespace (`1--1` is arithmetic)
+            i++
+            break
+          }
+          if (ch === '$') {
+            i++
+            break
+          }
+          if (ch === ';' && delimiter !== ';') {
+            i++
+            break
+          }
+          if (ch === ';' && block > 0) {
+            i++
+            break
+          }
+          if (WORD_START.test(ch)) {
+            let j = i + 1
+            while (j < input.length && WORD_PART.test(input[j])) j++
+            const word = input.slice(i, j).toUpperCase()
+            if (block > 0) {
+              if (word === 'BEGIN' || word === 'CASE') block++
+              else if (word === 'END') {
+                const after = /^\s+(\w+)/.exec(input.slice(j, j + 20))?.[1]?.toUpperCase()
+                if (after === 'CASE') {
+                  // END CASE closes a CASE statement: skip that CASE word
+                  block--
+                  j += /^\s+\w+/.exec(input.slice(j))![0].length
+                } else if (after !== 'IF' && after !== 'LOOP' && after !== 'WHILE' && after !== 'REPEAT') {
+                  block--
+                }
+              }
+            } else if (word === 'BEGIN' && delimiter === ';' && MYSQL_ROUTINE.test(cleanStatementText(input.slice(stmtStart, i), dialect))) {
+              block = 1
+            }
+            i = j
+            break
+          }
+        }
         if (ch === "'") {
           state = St.SingleQuote
           i++
@@ -103,6 +190,18 @@ export function splitSqlStatements(input: string): SplitStatement[] {
         break
       }
 
+      case St.Backtick: {
+        if (ch === '`' && next === '`') {
+          i += 2
+        } else if (ch === '`') {
+          state = St.Normal
+          i++
+        } else {
+          i++
+        }
+        break
+      }
+
       case St.SingleQuote: {
         if (ch === '\\' && i + 1 < input.length) {
           i += 2
@@ -118,7 +217,9 @@ export function splitSqlStatements(input: string): SplitStatement[] {
       }
 
       case St.DoubleQuote: {
-        if (ch === '"' && next === '"') {
+        if (mysql && ch === '\\' && i + 1 < input.length) {
+          i += 2
+        } else if (ch === '"' && next === '"') {
           i += 2
         } else if (ch === '"') {
           state = St.Normal
@@ -136,7 +237,7 @@ export function splitSqlStatements(input: string): SplitStatement[] {
       }
 
       case St.BlockComment: {
-        if (ch === '/' && next === '*') {
+        if (ch === '/' && next === '*' && !mysql) {
           depth++
           i += 2
         } else if (ch === '*' && next === '/') {
@@ -206,26 +307,27 @@ function scanDollarTag(input: string, dollarIndex: number): number {
  * whitespace/semicolons are stripped. Pure-comment statements become '' and
  * are dropped by flush().
  */
-export function cleanStatementText(raw: string): string {
-  return trimTrailingWhitespace(stripLeadingTrivia(raw))
+export function cleanStatementText(raw: string, dialect: SqlDialect = 'postgresql'): string {
+  return trimTrailingWhitespace(stripLeadingTrivia(raw, dialect === 'postgresql'))
 }
 
 /** Removes leading whitespace, line comments and (nested) block comments. */
-function stripLeadingTrivia(s: string): string {
+function stripLeadingTrivia(s: string, nestedComments = true): string {
   let i = 0
   for (;;) {
     while (i < s.length && /\s/.test(s[i])) i++
-    if (s.startsWith('--', i)) {
+    if (s.startsWith('--', i) || s.startsWith('#', i)) {
       const nl = s.indexOf('\n', i)
       if (nl < 0) return ''
       i = nl + 1
       continue
     }
-    if (s.startsWith('/*', i)) {
+    // MySQL runs /*! … */ and /*M! … */ (mysqldump's SET lines): code, not trivia
+    if (s.startsWith('/*', i) && (nestedComments || !/^\/\*M?!/.test(s.slice(i, i + 4)))) {
       let depth = 1
       let j = i + 2
       while (j < s.length && depth > 0) {
-        if (s.startsWith('/*', j)) {
+        if (nestedComments && s.startsWith('/*', j)) {
           depth++
           j += 2
         } else if (s.startsWith('*/', j)) {
@@ -248,8 +350,12 @@ function trimTrailingWhitespace(raw: string): string {
 }
 
 /** Statement(s) at a given character offset (for "execute current statement"). */
-export function statementAtOffset(sql: string, offset: number): SplitStatement | undefined {
-  const stmts = splitSqlStatements(sql)
+export function statementAtOffset(
+  sql: string,
+  offset: number,
+  dialect: SqlDialect = 'postgresql'
+): SplitStatement | undefined {
+  const stmts = splitSqlStatements(sql, dialect)
   if (stmts.length === 0) return undefined
   for (const stmt of stmts) {
     const bodyEnd = stmt.end - (stmt.terminator ? stmt.terminator.length : 0)
@@ -263,14 +369,15 @@ export function statementAtOffset(sql: string, offset: number): SplitStatement |
 export function statementsForSelection(
   sql: string,
   selectionStart: number,
-  selectionEnd: number
+  selectionEnd: number,
+  dialect: SqlDialect = 'postgresql'
 ): SplitStatement[] {
   if (selectionEnd > selectionStart) {
-    const all = splitSqlStatements(sql)
+    const all = splitSqlStatements(sql, dialect)
     return all.filter(
-      (s) => s.start < selectionEnd && s.end - (s.terminator ? 1 : 0) > selectionStart
+      (s) => s.start < selectionEnd && s.end - s.terminator.length > selectionStart
     )
   }
-  const caret = statementAtOffset(sql, selectionStart)
+  const caret = statementAtOffset(sql, selectionStart, dialect)
   return caret ? [caret] : []
 }

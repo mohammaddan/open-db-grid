@@ -3,7 +3,7 @@
 
 import type { QueryErrorInfo } from './result'
 
-export type DatabaseEngine = 'postgresql'
+export type DatabaseEngine = 'postgresql' | 'mysql'
 export type ConnectionAccessMode = 'read-write' | 'read-only'
 
 export type SslMode = 'disable' | 'prefer' | 'require' | 'verify-ca' | 'verify-full'

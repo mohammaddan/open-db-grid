@@ -1,5 +1,6 @@
 import { create } from 'zustand'
 import type { QueryErrorInfo } from '@shared/models/result'
+import { unsupportedReason, type EngineFeature } from '@renderer/lib/engine'
 
 export interface Toast {
   id: number
@@ -94,6 +95,13 @@ interface UiState {
   closeConnectionDialog: () => void
 }
 
+/** a feature the connection's engine doesn't have: say so instead of opening it */
+function refused(connectionId: string | null | undefined, feature: EngineFeature): boolean {
+  const why = unsupportedReason(connectionId, feature)
+  if (why) useUiStore.getState().pushToast('info', why)
+  return why !== null
+}
+
 export const useUiStore = create<UiState>((set) => ({
   paletteOpen: false,
   historyOpen: false,
@@ -121,10 +129,14 @@ export const useUiStore = create<UiState>((set) => ({
   closeSaved: () => set({ savedOpen: false }),
   openSettings: () => set({ settingsOpen: true, paletteOpen: false }),
   closeSettings: () => set({ settingsOpen: false }),
-  openImport: (req) => set({ importDialog: req, paletteOpen: false }),
+  openImport: (req) => {
+    if (!refused(req.connectionId, 'import')) set({ importDialog: req, paletteOpen: false })
+  },
   closeImport: () => set((s) => (s.importBusy ? {} : { importDialog: null })),
   setImportBusy: (busy) => set({ importBusy: busy }),
-  openDesigner: (req) => set({ designDialog: req, paletteOpen: false }),
+  openDesigner: (req) => {
+    if (!refused(req.connectionId, 'designer')) set({ designDialog: req, paletteOpen: false })
+  },
   closeDesigner: () =>
     set((s) => {
       if (s.designBusy) return {}
@@ -142,7 +154,9 @@ export const useUiStore = create<UiState>((set) => ({
   setDesignBusy: (busy) => set({ designBusy: busy }),
   setDesignDirty: (dirty) => set({ designDirty: dirty }),
   bumpDesignVersion: () => set((s) => ({ designVersion: s.designVersion + 1 })),
-  openDiff: (req) => set({ diffDialog: req, paletteOpen: false }),
+  openDiff: (req) => {
+    if (!refused(req.connectionId, 'diff')) set({ diffDialog: req, paletteOpen: false })
+  },
   closeDiff: () => set({ diffDialog: null }),
   requestConfirm: (req) => set({ confirm: req }),
   dismissConfirm: () => set({ confirm: null }),

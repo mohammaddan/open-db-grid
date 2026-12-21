@@ -11,7 +11,7 @@
 // parameters, so PostgreSQL reads them with the column's own type: nothing
 // is lost to JavaScript numbers or dates on the way.
 
-import { quoteIdent } from './filters'
+import { quoteIdentIn, quoteLiteralIn, type SqlDialect } from './dialect'
 
 export type SortDirection = 'asc' | 'desc'
 
@@ -29,6 +29,11 @@ export interface OrderTerm {
   desc: boolean
   /** may hold NULL (the key's columns never do) */
   nullable: boolean
+  /**
+   * MySQL: the type a value is read back as (`SIGNED`, `DECIMAL(65,30)`…).
+   * MySQL compares a number with a string as doubles, which loses digits.
+   */
+  cast?: string
 }
 
 /**
@@ -47,16 +52,32 @@ export function reversed(terms: OrderTerm[]): OrderTerm[] {
   return terms.map((t) => ({ ...t, desc: !t.desc }))
 }
 
-/** ascending puts NULLs last, descending first: what PostgreSQL does by default */
-export function orderByClause(terms: OrderTerm[]): string {
-  return terms
-    .map((t) => `${quoteIdent(t.column)} ${t.desc ? 'DESC NULLS FIRST' : 'ASC NULLS LAST'}`)
-    .join(', ')
+/**
+ * Ascending puts NULLs last, descending first: what PostgreSQL does by
+ * default. MySQL does the opposite and has no NULLS FIRST/LAST, so it sorts
+ * on `col IS NULL` first.
+ */
+export function orderByClause(terms: OrderTerm[], dialect: SqlDialect = 'postgresql'): string {
+  const q = (c: string): string => quoteIdentIn(dialect, c)
+  if (dialect === 'mysql') {
+    return terms
+      .map((t) => {
+        const dir = t.desc ? 'DESC' : 'ASC'
+        return t.nullable ? `(${q(t.column)} IS NULL) ${dir}, ${q(t.column)} ${dir}` : `${q(t.column)} ${dir}`
+      })
+      .join(', ')
+  }
+  return terms.map((t) => `${q(t.column)} ${t.desc ? 'DESC NULLS FIRST' : 'ASC NULLS LAST'}`).join(', ')
 }
 
 /** the order values selected next to each row, as text */
-export function orderValueColumns(terms: OrderTerm[], prefix: string): string {
-  return terms.map((t, i) => `${quoteIdent(t.column)}::text AS ${quoteIdent(prefix + i)}`).join(', ')
+export function orderValueColumns(terms: OrderTerm[], prefix: string, dialect: SqlDialect = 'postgresql'): string {
+  const q = (c: string): string => quoteIdentIn(dialect, c)
+  return terms
+    .map((t, i) =>
+      dialect === 'mysql' ? `CAST(${q(t.column)} AS CHAR) AS ${q(prefix + i)}` : `${q(t.column)}::text AS ${q(prefix + i)}`
+    )
+    .join(', ')
 }
 
 /**
@@ -66,46 +87,66 @@ export function orderValueColumns(terms: OrderTerm[], prefix: string): string {
 export function afterPredicate(
   terms: OrderTerm[],
   values: OrderValues,
-  firstParam = 1
+  firstParam = 1,
+  dialect: SqlDialect = 'postgresql'
 ): { sql: string; params: string[] } {
   if (values.length !== terms.length) throw new Error('order values do not match the order')
   const params: string[] = []
-  const param = (v: string): string => {
-    params.push(v)
-    return '$' + (firstParam + params.length - 1)
+  /**
+   * Term i's value. PostgreSQL: a numbered parameter, reused. MySQL: a
+   * literal in the SQL (mysql2 fills `?` on the client, also inside a filter's
+   * own literals), cast back to the column's type.
+   */
+  const pgIds = new Map<number, string>()
+  const ref = (i: number): string => {
+    const v = values[i] as string
+    if (dialect === 'mysql') {
+      const lit = quoteLiteralIn('mysql', v)
+      return terms[i].cast ? `CAST(${lit} AS ${terms[i].cast})` : lit
+    }
+    let id = pgIds.get(i)
+    if (!id) {
+      params.push(v)
+      id = '$' + (firstParam + params.length - 1)
+      pgIds.set(i, id)
+    }
+    return id
   }
-  const col = (t: OrderTerm): string => quoteIdent(t.column)
+  const col = (t: OrderTerm): string => quoteIdentIn(dialect, t.column)
 
-  // the common case: the key alone, one direction, no NULLs: a row comparison an index answers
+  // the common case: the key alone, one direction, no NULLs: a row comparison an index answers.
+  // MySQL reads a row comparison by scanning the index from its start; the
+  // spelled-out form below gets a range seek, so it uses that.
   const sameWay = terms.every((t) => t.desc === terms[0].desc)
-  if (sameWay && terms.every((t) => !t.nullable) && values.every((v) => v !== null)) {
+  if (dialect !== 'mysql' && sameWay && terms.every((t) => !t.nullable) && values.every((v) => v !== null)) {
     const op = terms[0].desc ? '<' : '>'
-    if (terms.length === 1) return { sql: `${col(terms[0])} ${op} ${param(values[0] as string)}`, params }
+    if (terms.length === 1) return { sql: `${col(terms[0])} ${op} ${ref(0)}`, params }
     const lhs = terms.map(col).join(', ')
-    const rhs = values.map((v) => param(v as string)).join(', ')
+    const rhs = terms.map((_, i) => ref(i)).join(', ')
     return { sql: `(${lhs}) ${op} (${rhs})`, params }
   }
 
-  const ids = values.map((v) => (v === null ? null : param(v)))
-  const eq = (i: number): string => (ids[i] === null ? `${col(terms[i])} IS NULL` : `${col(terms[i])} = ${ids[i]}`)
+  const isNull = (i: number): boolean => values[i] === null
+  const eq = (i: number): string => (isNull(i) ? `${col(terms[i])} IS NULL` : `${col(terms[i])} = ${ref(i)}`)
   /** later than the value in this column alone; null when nothing is */
   const gt = (i: number): string | null => {
     const t = terms[i]
-    const id = ids[i]
     if (!t.desc) {
       // ascending, NULLs last: after a NULL nothing; after a value, larger values and NULLs
-      if (id === null) return null
-      return t.nullable ? `(${col(t)} > ${id} OR ${col(t)} IS NULL)` : `${col(t)} > ${id}`
+      if (isNull(i)) return null
+      return t.nullable ? `(${col(t)} > ${ref(i)} OR ${col(t)} IS NULL)` : `${col(t)} > ${ref(i)}`
     }
     // descending, NULLs first: after a NULL every value; after a value, smaller ones
-    if (id === null) return `${col(t)} IS NOT NULL`
-    return `${col(t)} < ${id}`
+    if (isNull(i)) return `${col(t)} IS NOT NULL`
+    return `${col(t)} < ${ref(i)}`
   }
   const parts: string[] = []
   for (let i = 0; i < terms.length; i++) {
-    const g = gt(i)
-    if (g === null) continue
+    // ascending after a NULL: nothing later in this column
+    if (!terms[i].desc && isNull(i)) continue
+    // in the order they are written: MySQL's ? placeholders take values left to right
     const same = terms.slice(0, i).map((_, j) => eq(j))
+    const g = gt(i) as string
     parts.push(same.length ? `(${[...same, g].join(' AND ')})` : g)
   }
   return { sql: parts.length ? `(${parts.join(' OR ')})` : 'FALSE', params }

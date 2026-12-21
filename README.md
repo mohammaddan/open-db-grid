@@ -4,8 +4,8 @@
   <img src="resources/icon.png" width="128" height="128" alt="OpenDBGrid Logo" />
 </p>
 
-A modern, fast, cross-platform **database GUI client & data grid** — PostgreSQL first, with a driver
-abstraction that makes adding MySQL/SQLite/SQL Server a matter of implementing one interface.
+A modern, fast, cross-platform **database GUI client & data grid** for PostgreSQL and MySQL, with a
+driver abstraction that makes adding SQLite/SQL Server a matter of implementing one interface.
 
 Think TablePlus + DataGrip + VS Code: dense, keyboard-first, fast, and safe around production data.
 
@@ -36,10 +36,11 @@ Clean layering — no database logic in UI components:
 │               TransactionService · SettingsService        │
 │   persistence/ JsonStore · CredentialStore (safeStorage)  │
 │   database/   DatabaseDriver ◄── PostgresDriver           │
+│                              ◄── MysqlDriver              │
 │               driverRegistry (future drivers plug in here)│
 └──────────────▲───────────────────────────────────────────┘
-               │ pg Pool / ssh2 tunnel
-          PostgreSQL 9.6+
+               │ pg Pool / mysql2 pool / ssh2 tunnel
+          PostgreSQL 9.6+ · MySQL 8
 ```
 
 Key decisions:
@@ -48,8 +49,9 @@ Key decisions:
   sees credentials. Explorer/browse actions go over IPC as *typed sources* (`ExploreSource`,
   `BrowseTarget`); the main process builds the catalog SQL.
 - **`DatabaseDriver` is the single seam.** Connect/test/execute/cursor-page/cancel/explain/export/
-  metadata/transactions/save-edits are all interface methods. A `MySQLDriver` later implements the
-  same contract; UI + services don't change.
+  metadata/transactions/save-edits are all interface methods. `MysqlDriver` implements the same
+  contract; the shared SQL helpers (splitter, classifier, filters, keyset paging, edit planner)
+  take a dialect.
 - **Long-lived cursors, not long-lived transactions:** streaming SELECTs use server-side cursors
   (`DECLARE … CURSOR` + `FETCH FORWARD n`), each fetch on a short checkout from the pool. Cursor
   sessions idle-timer out and are re-`DECLARE`d on demand, so a half-scrolled million-row result
@@ -95,6 +97,7 @@ tests/
   integration/                # driver, readonly, edits, metadata — 37 tests vs real PG
 scripts/
   dev-postgres.sh             # disposable dockerized PG 16 for integration tests
+  dev-mysql.sh                # disposable dockerized MySQL 8.4 for integration tests
   full-app-check.js           # headless boot check (API bridge + React mount)
 compose.yaml
 ```
@@ -105,15 +108,17 @@ compose.yaml
 |---|---|
 | Shell / build | Electron 41, electron-vite 5, TypeScript 5.7 (strict), Vite 7 |
 | UI | React 19, zustand 5, lucide-react, react-resizable-panels |
-| Editor | CodeMirror 6 (`lang-sql` postgres dialect, autocomplete, lint) |
+| Editor | CodeMirror 6 (`lang-sql` PostgreSQL / MySQL dialects, autocomplete, lint) |
 | Results grid | **react-data-grid** (virtualized, editable) |
-| DB driver | `pg` (node-postgres) |
-| Formatting | `sql-formatter` (postgresql dialect) |
+| DB drivers | `pg` (node-postgres), `mysql2` |
+| Formatting | `sql-formatter` (postgresql / mysql dialects) |
 | SSH tunnel | `ssh2` |
 | DnD | `@dnd-kit` |
-| Tests | Vitest 4 (unit + real-Postgres integration) |
+| Tests | Vitest 4 (unit + real PostgreSQL and MySQL integration) |
 
-## 4. How PostgreSQL connectivity works
+## 4. How database connectivity works
+
+### PostgreSQL
 
 - **Options:** host, port, database, user, password, SSL mode (`disable`/`prefer`/`require`/
   `verify-ca`/`verify-full` + root cert), connect timeout, optional **SSH tunnel** (password or
@@ -133,6 +138,40 @@ compose.yaml
 - **Errors:** PG fields (`SQLSTATE`, `position`, `detail`, `hint`, `context`) are surfaced in the
   result pane; `position` is underlined in the editor.
 
+### MySQL (phase 1)
+
+Pick **MySQL** as the engine in the connection form (port 3306; the database is optional, since
+every database the user can see is listed). Tested against MySQL 8.4; MariaDB is untested.
+
+- **Connect:** host, port, user, password, SSL mode (`prefer` falls back to plain TCP when the
+  server has no TLS; `verify-*` checks the certificate), SSH tunnel. Test Connection shows the
+  server version. `LOAD DATA LOCAL` is turned off, so a server can never read your files.
+- **Explorer:** databases → tables, views, functions, procedures; columns, indexes, foreign keys,
+  constraints and triggers; table search; the structure view shows the server's own
+  `SHOW CREATE TABLE`.
+- **Scripts:** the splitter knows backticks, `#` and `-- ` comments, backslash escapes,
+  `/*! … */` executable comments and `DELIMITER` lines; a `CREATE PROCEDURE/FUNCTION/TRIGGER/EVENT`
+  body (`BEGIN … END`) stays one statement even without `DELIMITER`. Format uses the MySQL dialect.
+- **Results** stream on a connection of their own, paused between pages (MySQL has no scrollable
+  cursors); a page behind the stream re-runs the query and skips to it. **Stop** sends
+  `KILL QUERY` from a separate connection. `CALL` shows the last result set and says how many came
+  back. Errors read like the `mysql` client (`ERROR 1064 (42000): …`) and the editor marks the spot.
+- **`USE db`** carries over to later statements: the driver sets each pooled connection to the
+  chosen database before use. It applies to every tab on that connection, and the title bar
+  keeps showing the configured database. Other session state (`SET`, user variables, temporary
+  tables, `LOCK TABLES`) lasts for that statement only, unless you are inside a transaction
+  (Begin Txn), which keeps one connection. `SET autocommit` is refused for the same reason: use
+  Begin Txn or `START TRANSACTION`.
+- **Transactions:** Begin / Commit / Rollback, also typed as `START TRANSACTION`, `COMMIT`,
+  `ROLLBACK`. DDL commits an open transaction in MySQL, even DDL that then fails, and a deadlock
+  rolls it all back; the app notices either and says which. Inside a
+  transaction a result is read into memory (up to 100,000 rows) because the transaction's one
+  connection must stay free for the next statement.
+- **Table tabs:** filters, keyset paging by the primary key (or a unique NOT NULL key), server-side
+  sort with NULLs placed as in PostgreSQL, cell edits, adding and deleting rows on tables with a
+  primary key (new rows are read back by key, `AUTO_INCREMENT` included), CSV/JSON/TSV export.
+  Binary values show as `0x…` and are not editable.
+
 ## 5. How read-only mode works (three layers)
 
 1. **Engine guarantee (the real one):** read-only connections set
@@ -144,6 +183,10 @@ compose.yaml
    with a clear explanation. This is a UX guard, not the security boundary.
 3. **UI status:** sidebar dot, tab badge, status-bar `READ ONLY` chip, and read-only result grids.
    Integration tests verify layer 1 *at the engine* (writes actually fail with 42501).
+
+On **MySQL**, every pooled connection runs `SET SESSION TRANSACTION READ ONLY` as it opens and
+transactions start `READ ONLY`; MySQL 8 then refuses writes and DDL alike
+(`ERROR 1792 (25006)`). The driver also refuses `SET … READ WRITE` on such a connection.
 
 ## 6. How result editing works
 
@@ -284,21 +327,27 @@ Hints in the toolbar, tooltips and command palette always show the keys in effec
 ## 9. Running the tests
 
 ```bash
-npm run test:unit                    # 240 unit tests (no external deps)
+npm run test:unit                    # 264 unit tests (no external deps)
 
 npm run db:up                        # dockerized PostgreSQL 16 on 127.0.0.1:54329
-npm run test:integration             # 145 tests against the real server
+npm run db:mysql:up                  # dockerized MySQL 8.4 on 127.0.0.1:33069
+npm run test:integration             # 181 tests: 148 PostgreSQL, 33 MySQL
 npm run db:down
+npm run db:mysql:down
 
-npm test                             # everything (integration auto-skips if no DB,
-                                     #   override with ODG_TEST_PG_URL)
+npm test                             # everything (integration auto-skips without a database;
+                                     #   override with ODG_TEST_PG_URL / ODG_TEST_MYSQL_URL,
+                                     #   REQUIRE_PG=1 / REQUIRE_MYSQL=1 fail instead of skipping)
 ```
 
 Integration coverage: connect/test, cursor paging (10k rows), keyset paging of table tabs (1M rows, sort, composite keys), cancellation, read-only enforcement
 *at the engine*, safe-edit save + transaction commit/rollback, row insert/delete, export
 correctness, import (100k typed rows, error lines, cancel, sequences, transactions), query plans (text/JSON
 parity, parallel timing, spill and scan hotspots), catalog metadata, error `SQLSTATE` reporting, table-open and query-result
-performance (background counts, connection-pool limits).
+performance (background counts, connection-pool limits). MySQL: explorer and structure, streamed
+paging forward and back, `KILL QUERY` (also on `SLEEP`), pooled-connection reuse, `CALL` result sets, `USE`, error codes and positions,
+read-only enforcement by the server, transactions, implicit commits (failed DDL too), deadlocks, keyset
+paging and sort, filters (a `?` in values and names), edits with `AUTO_INCREMENT` read-back, export.
 
 Headless sanity check (CI): `xvfb-run -a electron scripts/full-app-check.js --no-sandbox` —
 verifies the real main process boots, the IPC bridge is present, and React mounts.
@@ -329,7 +378,12 @@ lists every action with its current keys.
 
 ## 11. Known limitations
 
-- PostgreSQL only today; MySQL/SQLite/MSSQL await a driver implementation (interface is ready).
+- **Not yet for MySQL** (hidden for MySQL connections): the table designer, schema diff, file
+  import, query plans (Explain) and "One transaction" script runs. Query results don't link
+  foreign-key cells to their tables (table tabs do). MariaDB is untested.
+- MySQL session state (`SET`, user variables, temporary tables) lasts one statement outside a
+  transaction; see §4.
+- SQLite and SQL Server await a driver implementation (the interface is ready).
 - SSH tunnels support password + key-file auth (no agent forwarding or 2FA prompts yet).
 - Query cancellation is statement-level; `pg_terminate_backend` is not
   exposed.
@@ -356,6 +410,6 @@ lists every action with its current keys.
 
 ## 12. Recommended next features
 
-1. **MySQL driver** (+ SQLite for local files) — the registry and shared SQL utilities already
-   parameterize by dialect.
+1. **MySQL phase 2** (table designer, import, query plans, schema diff) and **SQLite** for local
+   files — the registry and shared SQL utilities already take a dialect.
 2. **macOS and Windows packages** (signed), using the same auto-update pipeline.

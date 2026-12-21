@@ -353,7 +353,8 @@ function SidePicker({ title, hint, side, onChange }: { title: string; hint: stri
       <div className="diff-side-fields">
         <select value={side.connectionId} aria-label={`${title} connection`} onChange={(e) => onChange({ connectionId: e.target.value, schema: '' })}>
           <option value="">Connection…</option>
-          {connections.map((c) => (
+          {/* schema diff compares PostgreSQL schemas */}
+          {connections.filter((c) => c.driver === 'postgresql').map((c) => (
             <option key={c.id} value={c.id}>
               {c.name} ({c.config.database})
             </option>

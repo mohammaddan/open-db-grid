@@ -6,6 +6,8 @@
 // (`default_transaction_read_only=on`) inside the driver, and safe edits use
 // parameterized SQL with verified primary keys.
 
+import type { SqlDialect } from './dialect'
+
 export type StatementKind =
   | 'SELECT'
   | 'INSERT'
@@ -76,12 +78,15 @@ const RESULT_PRODUCING = new Set<StatementKind>(['SELECT', 'SHOW', 'EXPLAIN'])
  * Lightweight tokenization sufficient for leading-keyword analysis.
  * Handles quotes, dollar-quotes, comments and punctuation.
  */
-export function sqlTokens(sql: string): string[] {
+export function sqlTokens(sql: string, dialect: SqlDialect = 'postgresql'): string[] {
+  const mysql = dialect === 'mysql'
   const tokens: string[] = []
   const buf: string[] = []
   let i = 0
   let inLine = false
   let inBlock = false
+  /** MySQL: inside an executable comment (slash-star-bang), whose contents the server runs */
+  let inExec = false
 
   const flush = (): void => {
     if (buf.length > 0) {
@@ -97,12 +102,35 @@ export function sqlTokens(sql: string): string[] {
     const c = sql[i]
     const n = sql[i + 1]
 
-    if (!inLine && !inBlock && c === '-' && n === '-') {
+    // MySQL: # starts a comment, and so does -- only before whitespace
+    if (mysql && !inLine && !inBlock && c === '#') {
+      flush()
+      tokens.push('--')
+      inLine = true
+      i++
+      continue
+    }
+    if (!inLine && !inBlock && c === '-' && n === '-' && (!mysql || /[ \t\r\n]/.test(sql[i + 2] ?? '\n'))) {
       flush()
       tokens.push('--')
       inLine = true
       i += 2
       continue
+    }
+    if (mysql && !inLine && !inBlock) {
+      const exec = /^\/\*M?!\d*/.exec(sql.slice(i, i + 12))
+      if (exec) {
+        flush()
+        inExec = true
+        i += exec[0].length
+        continue
+      }
+      if (inExec && c === '*' && n === '/') {
+        flush()
+        inExec = false
+        i += 2
+        continue
+      }
     }
     if (!inLine && !inBlock && c === '/' && n === '*') {
       flush()
@@ -126,7 +154,7 @@ export function sqlTokens(sql: string): string[] {
       continue
     }
 
-    if (c === "'" || c === '"') {
+    if (c === "'" || c === '"' || (mysql && c === '`')) {
       flush()
       const quote = c
       let j = i + 1
@@ -139,7 +167,7 @@ export function sqlTokens(sql: string): string[] {
           j++
           break
         }
-        if (quote === "'" && sql[j] === '\\' && j + 1 < sql.length) {
+        if ((quote === "'" || (mysql && quote === '"')) && sql[j] === '\\' && j + 1 < sql.length) {
           j += 2
           continue
         }
@@ -150,7 +178,7 @@ export function sqlTokens(sql: string): string[] {
       continue
     }
 
-    if (c === '$') {
+    if (c === '$' && !mysql) {
       const tagEnd = scanDollarOpen(sql, i)
       if (tagEnd > i) {
         flush()
@@ -253,7 +281,27 @@ function classifyKeywordValue(raw: string): StatementKind {
     case 'NOTIFY':
       return up as StatementKind
     case 'ANALYZE':
+    case 'OPTIMIZE':
+    case 'REPAIR':
       return 'ANALYZE_TABLE'
+    // MySQL
+    case 'REPLACE':
+      return 'INSERT'
+    case 'RENAME':
+      return 'ALTER'
+    case 'DESCRIBE':
+    case 'DESC':
+      return 'SHOW'
+    case 'LOAD':
+      return 'COPY'
+    case 'USE':
+    case 'HANDLER':
+    case 'KILL':
+    case 'FLUSH':
+    case 'UNLOCK':
+    case 'CHECKSUM':
+    case 'CHECK':
+      return 'UTILITY'
     default:
       return 'UNKNOWN'
   }
@@ -267,8 +315,8 @@ export interface LeadingMatch {
 }
 
 /** Determines the statement's leading keyword + kind. */
-export function leadingKeyword(sql: string): LeadingMatch {
-  const tokens = sqlTokens(sql)
+export function leadingKeyword(sql: string, dialect: SqlDialect = 'postgresql'): LeadingMatch {
+  const tokens = sqlTokens(sql, dialect)
   let start = 0
   while (start < tokens.length && (tokens[start] === '--' || tokens[start] === '/*')) start++
   const first = tokens[start]?.toUpperCase() ?? ''
@@ -331,8 +379,8 @@ export function leadingKeyword(sql: string): LeadingMatch {
  * Full-featured classification. Used for UI labels, danger confirmation and
  * read-only UX hints. See module docstring re: security boundary.
  */
-export function classifyStatement(sql: string): ClassifiedStatement {
-  const lead = leadingKeyword(sql)
+export function classifyStatement(sql: string, dialect: SqlDialect = 'postgresql'): ClassifiedStatement {
+  const lead = leadingKeyword(sql, dialect)
   const kind: StatementKind = lead.kind
   const keyword = lead.keyword
 
@@ -340,7 +388,7 @@ export function classifyStatement(sql: string): ClassifiedStatement {
   // only a WHERE belonging to the DELETE/UPDATE itself counts — not one in a
   // subquery, a CTE or a string literal
   const isBareDml =
-    (kind === 'DELETE' || kind === 'UPDATE') && !hasTopLevelWhere(sqlTokens(sql), lead.nextIndex)
+    (kind === 'DELETE' || kind === 'UPDATE') && !hasTopLevelWhere(sqlTokens(sql, dialect), lead.nextIndex)
   const isDangerous = DANGEROUS.has(kind) || isBareDml
 
   let producesResult = RESULT_PRODUCING.has(kind)
@@ -368,8 +416,8 @@ function stripLeadingKeyword(sql: string, keyword: string): string {
 }
 
 /** Guards used by the renderer when a connection is marked read-only. */
-export function isReadOnlyBlocked(sql: string): { blocked: boolean; reason?: string } {
-  const c = classifyStatement(sql)
+export function isReadOnlyBlocked(sql: string, dialect: SqlDialect = 'postgresql'): { blocked: boolean; reason?: string } {
+  const c = classifyStatement(sql, dialect)
   if (c.kind === 'BEGIN' || c.kind === 'COMMIT' || c.kind === 'ROLLBACK' || c.kind === 'SET') {
     return { blocked: false }
   }

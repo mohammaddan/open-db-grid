@@ -28,6 +28,8 @@ export interface TableColumnInfo {
 
 export interface EditPlanInput {
   sql: string
+  /** MySQL: backtick names and # comments; PostgreSQL by default */
+  dialect?: 'postgresql' | 'mysql'
   isSelectish: boolean
   resultColumns: QueryColumn[]
   /**
@@ -50,9 +52,11 @@ const AGGREGATE_FUNCS: string[] = [
 ]
 /** Heuristic: fails closed (returns "not clean") — conservative direction. */
 function isCleanSingleSourceSelect(
-  sql: string
+  sql: string,
+  mysql = false
 ): { clean: boolean; schema?: string; table?: string; reason?: string } {
-  const stripped = sql.replace(/\/\*[\s\S]*?\*\//g, ' ').replace(/--[^\n]*/g, ' ')
+  let stripped = sql.replace(/\/\*[\s\S]*?\*\//g, ' ').replace(/--[^\n]*/g, ' ')
+  if (mysql) stripped = stripped.replace(/#[^\n]*/g, ' ')
   const upper = stripped.toUpperCase()
 
   const agg = AGGREGATE_FUNCS.find((f) => new RegExp(`\\b${f}\\s*\\(`, 'i').test(upper))
@@ -82,7 +86,9 @@ function isCleanSingleSourceSelect(
   const afterFrom = stripped.slice(fromIdx + 6)
   const tablePart = afterFrom.replace(/^\s*(ONLY\s+)?/, '').trim()
 
-  const m = tablePart.match(/^("[^"]+"|[A-Za-z_][\w$]*)(\.("[^"]+"|[A-Za-z_][\w$]*))?/)
+  const m = mysql
+    ? tablePart.match(/^(`(?:[^`]|``)+`|[A-Za-z_][\w$]*)(\.(`(?:[^`]|``)+`|[A-Za-z_][\w$]*))?/)
+    : tablePart.match(/^("[^"]+"|[A-Za-z_][\w$]*)(\.("[^"]+"|[A-Za-z_][\w$]*))?/)
   if (!m) {
     return { clean: false, reason: 'Could not resolve the source table.' }
   }
@@ -103,6 +109,9 @@ function unquote(ident: string): string {
   if (ident.startsWith('"') && ident.endsWith('"')) {
     return ident.slice(1, -1).replace(/""/g, '"')
   }
+  if (ident.startsWith('`') && ident.endsWith('`')) {
+    return ident.slice(1, -1).replace(/``/g, '`')
+  }
   return ident
 }
 
@@ -113,7 +122,8 @@ export async function planSafeEdit(input: EditPlanInput): Promise<SafeEditPlan> 
     return { ...base, reason: 'Result is not from a plain SELECT.' }
   }
 
-  const scan = isCleanSingleSourceSelect(input.sql)
+  const mysql = input.dialect === 'mysql'
+  const scan = isCleanSingleSourceSelect(input.sql, mysql)
   if (!scan.clean) {
     return { ...base, reason: scan.reason ?? 'Result does not map to a single source table.' }
   }
@@ -125,7 +135,7 @@ export async function planSafeEdit(input: EditPlanInput): Promise<SafeEditPlan> 
   if (!lookupResult) {
     return {
       ...base,
-      reason: `Could not resolve table "${scan.table}"${scan.schema ? ` in schema "${scan.schema}"` : ' on the search_path'} — metadata lookup failed.`
+      reason: `Could not resolve table "${scan.table}"${scan.schema ? ` in ${mysql ? 'database' : 'schema'} "${scan.schema}"` : mysql ? ' in the current database' : ' on the search_path'} — metadata lookup failed.`
     }
   }
   const schema = lookupResult.schema
@@ -271,4 +281,67 @@ export function describeDiff(oldValue: unknown, newValue: unknown): string {
   const fmt = (v: unknown): string =>
     v === null || v === undefined ? 'NULL' : JSON.stringify(v)
   return `${fmt(oldValue)} → ${fmt(newValue)}`
+}
+// ---------------------------------------------------------------------------
+// MySQL: ? placeholders, backticks, no RETURNING (the driver reads the row back)
+// ---------------------------------------------------------------------------
+
+const quoteMy = (ident: string): string => '`' + ident.replace(/`/g, '``') + '`'
+
+export function buildMysqlInsert(
+  schema: string,
+  table: string,
+  values: Array<{ column: string; value: unknown }>
+): { sql: string; params: unknown[] } {
+  const target = `${quoteMy(schema)}.${quoteMy(table)}`
+  const cols = values.map((v) => quoteMy(v.column)).join(', ')
+  const placeholders = values.map(() => '?').join(', ')
+  return { sql: `INSERT INTO ${target} (${cols}) VALUES (${placeholders})`, params: values.map((v) => v.value) }
+}
+
+/** one row by its full primary key; null when a key value is missing */
+export function buildMysqlDelete(
+  schema: string,
+  table: string,
+  pkValues: Array<{ column: string; value: unknown }>
+): { sql: string; params: unknown[] } | null {
+  if (pkValues.length === 0 || pkValues.some((pv) => pv.value === null || pv.value === undefined)) return null
+  const wheres = pkValues.map((pv) => `${quoteMy(pv.column)} = ?`)
+  return {
+    sql: `DELETE FROM ${quoteMy(schema)}.${quoteMy(table)} WHERE ${wheres.join(' AND ')} LIMIT 1`,
+    params: pkValues.map((pv) => pv.value)
+  }
+}
+
+export function buildMysqlUpdate(
+  schema: string,
+  table: string,
+  editsByColumn: Array<{ column: string; newValue: unknown }>,
+  pkValues: Array<{ column: string; value: unknown }>
+): { sql: string; params: unknown[] } | null {
+  if (editsByColumn.length === 0 || pkValues.length === 0) return null
+  if (pkValues.some((pv) => pv.value === null || pv.value === undefined)) return null
+  const sets = editsByColumn.map((e) => `${quoteMy(e.column)} = ?`)
+  const wheres = pkValues.map((pv) => `${quoteMy(pv.column)} = ?`)
+  return {
+    sql: `UPDATE ${quoteMy(schema)}.${quoteMy(table)} SET ${sets.join(', ')} WHERE ${wheres.join(' AND ')} LIMIT 1`,
+    params: [...editsByColumn.map((e) => e.newValue), ...pkValues.map((pv) => pv.value)]
+  }
+}
+
+/** reads a saved row back, its columns named as the result shows them */
+export function buildMysqlSelectRow(
+  schema: string,
+  table: string,
+  columns: Array<{ key: string; column: string }>,
+  pkValues: Array<{ column: string; value: unknown }>
+): { sql: string; params: unknown[] } {
+  const list = columns.length
+    ? columns.map((c) => (c.key === c.column ? quoteMy(c.column) : `${quoteMy(c.column)} AS ${quoteMy(c.key)}`)).join(', ')
+    : '*'
+  const wheres = pkValues.map((pv) => `${quoteMy(pv.column)} = ?`)
+  return {
+    sql: `SELECT ${list} FROM ${quoteMy(schema)}.${quoteMy(table)} WHERE ${wheres.join(' AND ')} LIMIT 1`,
+    params: pkValues.map((pv) => pv.value)
+  }
 }

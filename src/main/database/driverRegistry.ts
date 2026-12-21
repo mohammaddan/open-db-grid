@@ -8,22 +8,24 @@ import type {
   DriverSession
 } from './DatabaseDriver'
 import { PostgresDriverSession } from './PostgresDriver'
+import { MysqlDriverSession } from './MysqlDriver'
 import { createSshTunnel } from './ssh'
-import type { ConnectionTestResult } from '@shared/models/connection'
+import type { ConnectionTestResult, DatabaseEngine } from '@shared/models/connection'
 
 export const driverRegistry: DatabaseDriverRegistry = {
-  forEngine(engine: 'postgresql'): DriverFactory {
-    if (engine !== 'postgresql') {
-      throw new Error(`Unsupported engine: ${engine}`)
+  forEngine(engine: DatabaseEngine): DriverFactory {
+    if (engine !== 'postgresql' && engine !== 'mysql') {
+      throw new Error(`Unsupported engine: ${String(engine)}`)
     }
+    const Session = engine === 'mysql' ? MysqlDriverSession : PostgresDriverSession
     return {
-      engine: 'postgresql',
+      engine,
       async test(options: DriverConnectOptions): Promise<ConnectionTestResult> {
         const password = await options.secretProvider()
         const tunnel = options.connection.config.ssh?.enabled
           ? await createTunnelSafe(options)
           : undefined
-        const session = new PostgresDriverSession(options.connection, password ?? null, tunnel)
+        const session = new Session(options.connection, password ?? null, tunnel)
         try {
           const probe = await session.probe()
           if (probe.ok) {
@@ -44,7 +46,7 @@ export const driverRegistry: DatabaseDriverRegistry = {
         const tunnel = options.connection.config.ssh?.enabled
           ? await createTunnelSafe(options)
           : undefined
-        const session = new PostgresDriverSession(options.connection, password ?? null, tunnel)
+        const session = new Session(options.connection, password ?? null, tunnel)
         const probe = await session.probe()
         if (!probe.ok) {
           await session.dispose()

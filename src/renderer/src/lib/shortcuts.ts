@@ -2,6 +2,7 @@
 // palette) and the key listener. Which keys run what comes from Settings
 // (defaults plus the user's changes), see @shared/keys/shortcuts.
 
+import { formatDialectOf, unsupportedReason } from '@renderer/lib/engine'
 import { useEditorStore, editorHandles, runsAsOneTransaction } from '@renderer/state/editor'
 import { useUiStore } from '@renderer/state/ui'
 import { useExplorerStore } from '@renderer/state/explorer'
@@ -104,6 +105,11 @@ export const actions: Record<ActionId, { title: string; run: () => void }> = {
       const tab = useEditorStore.getState().tabs.find((t) => t.id === activeTabId())
       if (!tab || tab.kind === 'browse') {
         useUiStore.getState().pushToast('info', 'Open a query tab first.')
+        return
+      }
+      const why = unsupportedReason(tab.connectionId, 'scriptTransaction')
+      if (why) {
+        useUiStore.getState().pushToast('info', why)
         return
       }
       const on = !runsAsOneTransaction(tab)
@@ -226,7 +232,8 @@ function formatActiveEditor(): void {
   const handle = id ? editorHandles.get(id) : undefined
   if (!handle) return
   const settings = useSettingsStore.getState().settings
-  handle.replaceAll((sql) => formatSql({ sql, dialect: 'postgresql', settings: settings.formatting }))
+  const connectionId = useEditorStore.getState().tabs.find((t) => t.id === id)?.connectionId
+  handle.replaceAll((sql) => formatSql({ sql, dialect: formatDialectOf(connectionId), settings: settings.formatting }))
 }
 export { formatActiveEditor }
 

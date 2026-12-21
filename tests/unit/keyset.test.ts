@@ -84,3 +84,28 @@ describe('planPage', () => {
     expect(planPage(4, 100)).toEqual({ how: 'offset', offset: 300 })
   })
 })
+
+describe('MySQL keyset SQL', () => {
+  const terms = orderTerms(['id'], { column: 'grp', direction: 'asc' }).map((t) => (t.column === 'id' ? { ...t, cast: 'SIGNED' } : t))
+
+  it('emulates NULLS LAST/FIRST, which MySQL lacks', () => {
+    expect(orderByClause(terms, 'mysql')).toBe('(`grp` IS NULL) ASC, `grp` ASC, `id` ASC')
+    expect(orderByClause(reversed(terms), 'mysql')).toBe('(`grp` IS NULL) DESC, `grp` DESC, `id` DESC')
+  })
+
+  it('selects order values with CAST AS CHAR', () => {
+    expect(orderValueColumns(terms, '__o', 'mysql')).toBe('CAST(`grp` AS CHAR) AS `__o0`, CAST(`id` AS CHAR) AS `__o1`')
+  })
+
+  it('writes values as literals (mysql2 would fill a ? inside a filter literal), cast where the type needs it', () => {
+    expect(afterPredicate(terms, ['5', '70'], 1, 'mysql')).toEqual({
+      sql: "((`grp` > '5' OR `grp` IS NULL) OR (`grp` = '5' AND `id` > CAST('70' AS SIGNED)))",
+      params: []
+    })
+    // no row comparison: MySQL scans the index for one but seeks a range for this
+    expect(afterPredicate(orderTerms(['a', 'b']), ["it's?", 'x\\y'], 1, 'mysql')).toEqual({
+      sql: "(`a` > 'it''s?' OR (`a` = 'it''s?' AND `b` > _utf8mb4 X'785c79'))",
+      params: []
+    })
+  })
+})

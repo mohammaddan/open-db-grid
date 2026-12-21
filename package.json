@@ -24,7 +24,9 @@
     "test:unit": "vitest run tests/unit",
     "test:integration": "vitest run tests/integration",
     "db:up": "bash scripts/dev-postgres.sh up",
-    "db:down": "bash scripts/dev-postgres.sh down"
+    "db:down": "bash scripts/dev-postgres.sh down",
+    "db:mysql:up": "bash scripts/dev-mysql.sh up",
+    "db:mysql:down": "bash scripts/dev-mysql.sh down"
   },
   "dependencies": {
     "@codemirror/autocomplete": "^6.18.0",
@@ -41,6 +43,7 @@
     "@lezer/highlight": "^1.2.0",
     "electron-updater": "^6.8.11",
     "lucide-react": "^0.462.0",
+    "mysql2": "^3.27.0",
     "pg": "^8.13.0",
     "pg-copy-streams": "^7.0.0",
     "react": "^19.2.0",

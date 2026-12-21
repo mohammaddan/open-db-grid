@@ -28,6 +28,7 @@ import {
 } from 'lucide-react'
 import type { ExplorerNode, TableSearchResult } from '@shared/models/explorer'
 import { useExplorerStore } from '@renderer/state/explorer'
+import { engineOf, supports } from '@renderer/lib/engine'
 import { useConnectionsStore } from '@renderer/state/connections'
 import { useEditorStore } from '@renderer/state/editor'
 import { useUiStore } from '@renderer/state/ui'
@@ -222,8 +223,9 @@ export function ExplorerPanel(): JSX.Element {
         </button>
       </div>
 
-      {/* Database dropdown bar */}
-      {activeConnectionId && (
+      {/* Database dropdown bar: reconnects to another PostgreSQL database
+          (MySQL lists every database in the tree instead) */}
+      {activeConnectionId && engineOf(activeConnectionId) === 'postgresql' && (
         <div className="explorer-db-bar">
           <Database size={12} className="db-icon" />
           <span className="db-label">Database:</span>
@@ -435,7 +437,7 @@ function ExplorerNodeRow(props: {
           ]
         : []),
       // reading is all it does: offered on read-only connections too
-      ...(node.kind === 'schema'
+      ...(node.kind === 'schema' && supports(connId, 'diff')
         ? [
             {
               label: 'Compare with…',
@@ -494,9 +496,9 @@ function ExplorerNodeRow(props: {
   )
 }
 
-/** import is offered on writable connections only */
+/** import and the designer are offered on writable connections whose engine has them */
 function canImport(connectionId: string | null): boolean {
   if (!connectionId) return false
   const conn = useConnectionsStore.getState().connections.find((c) => c.id === connectionId)
-  return Boolean(conn) && conn?.accessMode !== 'read-only'
+  return Boolean(conn) && conn?.accessMode !== 'read-only' && supports(connectionId, 'import') && supports(connectionId, 'designer')
 }

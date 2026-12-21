@@ -30,7 +30,8 @@ import {
   type CompletionContext,
   type CompletionResult
 } from '@codemirror/autocomplete'
-import { sql, PostgreSQL, keywordCompletionSource } from '@codemirror/lang-sql'
+import { sql, PostgreSQL, MySQL, keywordCompletionSource } from '@codemirror/lang-sql'
+import { engineOf } from '@renderer/lib/engine'
 import {
   indentOnInput,
   indentUnit,
@@ -157,7 +158,13 @@ export function SqlEditor(props: Props): JSX.Element {
       indentOnInput(),
       bracketMatching(),
       closeBrackets(),
-      autocompletion({ override: [schemaCompletions(() => connIdRef.current), keywordCompletionSource(PostgreSQL)] }),
+      autocompletion({
+        override: [
+          schemaCompletions(() => connIdRef.current),
+          // keywords of the tab's engine, whichever connection it has now
+          (ctx) => keywordCompletionSource(engineOf(connIdRef.current) === 'mysql' ? MySQL : PostgreSQL)(ctx)
+        ]
+      }),
       rectangularSelection(),
       crosshairCursor(),
       highlightActiveLine(),
@@ -252,8 +259,9 @@ export function SqlEditor(props: Props): JSX.Element {
   return <div className="sql-editor" ref={hostRef} />
 }
 
+/** highlighting by the connection's engine: MySQL has backticks and # comments */
 function langFor(connectionId: string | null): Extension {
-  return sql({ dialect: PostgreSQL, upperCaseKeywords: true })
+  return sql({ dialect: engineOf(connectionId) === 'mysql' ? MySQL : PostgreSQL, upperCaseKeywords: true })
 }
 
 /* Syntax palette driven by the theme's --syn-* tokens so the editor always

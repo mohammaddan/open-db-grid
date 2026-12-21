@@ -6,6 +6,8 @@
 // generated SQL never interpolates raw user text. Untyped literals let
 // PostgreSQL coerce the value to the column's own type (`"id" = '42'`).
 
+import { qualifiedName, quoteIdentIn, quoteLiteralIn, type SqlDialect } from './dialect'
+
 export type FilterOperator =
   | '='
   | '!='
@@ -75,19 +77,22 @@ export function operatorNeedsValue(op: FilterOperator): boolean {
 }
 
 export function quoteIdent(name: string): string {
-  return '"' + name.replace(/"/g, '""') + '"'
+  return quoteIdentIn('postgresql', name)
 }
 
 /** Escaped string literal; uses E'' form when backslashes are present so the
  *  result is correct regardless of standard_conforming_strings. */
 export function quoteLiteral(value: string): string {
-  const body = value.replace(/'/g, "''")
-  if (body.includes('\\')) return "E'" + body.replace(/\\/g, '\\\\') + "'"
-  return "'" + body + "'"
+  return quoteLiteralIn('postgresql', value)
 }
 
 function escapeLike(value: string): string {
   return value.replace(/[\\%_]/g, (m) => '\\' + m)
+}
+
+/** MySQL: `!` escapes LIKE wildcards, so no backslash depends on the server's sql_mode */
+function escapeLikeMysql(value: string): string {
+  return value.replace(/[!%_]/g, (m) => '!' + m)
 }
 
 function splitList(value: string): string[] {
@@ -107,7 +112,8 @@ export function isActiveCondition(c: FilterCondition): boolean {
   return c.value !== ''
 }
 
-export function conditionToSql(c: FilterCondition): string {
+export function conditionToSql(c: FilterCondition, dialect: SqlDialect = 'postgresql'): string {
+  if (dialect === 'mysql') return conditionToMysql(c)
   const col = quoteIdent(c.column)
   const text = col + '::text'
   const v = c.value
@@ -154,13 +160,13 @@ export function conditionToSql(c: FilterCondition): string {
  * it — `a AND b OR c` becomes `((a AND b) OR c)` — which matches how the
  * filter rows read top to bottom. Returns '' when no condition is active.
  */
-export function buildWhereClause(conditions: FilterCondition[] | undefined): string {
+export function buildWhereClause(conditions: FilterCondition[] | undefined, dialect: SqlDialect = 'postgresql'): string {
   const active = (conditions ?? []).filter(isActiveCondition)
   if (active.length === 0) return ''
-  let sql = conditionToSql(active[0])
+  let sql = conditionToSql(active[0], dialect)
   for (let i = 1; i < active.length; i++) {
     const connector = active[i].connector === 'OR' ? 'OR' : 'AND'
-    const next = conditionToSql(active[i])
+    const next = conditionToSql(active[i], dialect)
     // only parenthesize when the connector changes, to keep the SQL readable
     const prevConnector = i > 1 ? (active[i - 1].connector === 'OR' ? 'OR' : 'AND') : connector
     if (i > 1 && prevConnector !== connector) sql = `(${sql})`
@@ -172,9 +178,55 @@ export function buildWhereClause(conditions: FilterCondition[] | undefined): str
 export function buildBrowseSql(
   schema: string,
   table: string,
-  conditions?: FilterCondition[]
+  conditions?: FilterCondition[],
+  dialect: SqlDialect = 'postgresql'
 ): string {
-  const where = buildWhereClause(conditions)
-  const base = `SELECT * FROM ${quoteIdent(schema)}.${quoteIdent(table)}`
+  const where = buildWhereClause(conditions, dialect)
+  const base = `SELECT * FROM ${qualifiedName(dialect, schema, table)}`
   return where ? `${base}\nWHERE ${where}` : base
+}
+
+/** MySQL: text matching is case-insensitive like ILIKE, whatever the column's collation */
+function conditionToMysql(c: FilterCondition): string {
+  const col = quoteIdentIn('mysql', c.column)
+  const text = `CAST(${col} AS CHAR)`
+  const lit = (v: string): string => quoteLiteralIn('mysql', v)
+  const ilike = (pattern: string, not = false): string =>
+    `LOWER(${text}) ${not ? 'NOT LIKE' : 'LIKE'} LOWER(${lit(pattern)}) ESCAPE '!'`
+  const v = c.value
+  switch (c.operator) {
+    case '=':
+    case '!=':
+    case '<':
+    case '<=':
+    case '>':
+    case '>=':
+      return `${col} ${c.operator === '!=' ? '<>' : c.operator} ${lit(v)}`
+    case 'contains':
+      return ilike('%' + escapeLikeMysql(v) + '%')
+    case 'not_contains':
+      return ilike('%' + escapeLikeMysql(v) + '%', true)
+    case 'starts_with':
+      return ilike(escapeLikeMysql(v) + '%')
+    case 'ends_with':
+      return ilike('%' + escapeLikeMysql(v))
+    case 'like':
+      return `${text} LIKE ${lit(v)}`
+    case 'not_like':
+      return `${text} NOT LIKE ${lit(v)}`
+    case 'in':
+      return `${col} IN (${splitList(v).map(lit).join(', ')})`
+    case 'not_in':
+      return `${col} NOT IN (${splitList(v).map(lit).join(', ')})`
+    case 'is_null':
+      return `${col} IS NULL`
+    case 'is_not_null':
+      return `${col} IS NOT NULL`
+    case 'is_empty':
+      return `(${col} IS NULL OR ${text} = '')`
+    case 'is_not_empty':
+      return `(${col} IS NOT NULL AND ${text} <> '')`
+    default:
+      throw new Error(`Unsupported filter operator: ${String(c.operator)}`)
+  }
 }

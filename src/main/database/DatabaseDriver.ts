@@ -9,7 +9,7 @@
 // must be closed by the consumer (the query service handles TTL + cleanup).
 
 import type { FilterCondition } from '@shared/sql/filters'
-import type { DbConnection, ConnectionTestResult, OpenConnectionInfo } from '@shared/models/connection'
+import type { DbConnection, ConnectionTestResult, OpenConnectionInfo, DatabaseEngine } from '@shared/models/connection'
 import type {
   ExecuteResult,
   QueryPage,
@@ -42,7 +42,7 @@ export interface DriverConnectOptions {
 
 export interface DriverSession {
   readonly connectionId: string
-  readonly engine: 'postgresql'
+  readonly engine: DatabaseEngine
   readonly readOnly: boolean
   readonly production: boolean
 
@@ -146,11 +146,11 @@ export interface DriverSession {
 }
 
 export interface DriverFactory {
-  readonly engine: 'postgresql'
+  readonly engine: DatabaseEngine
   test(options: DriverConnectOptions): Promise<ConnectionTestResult>
   connect(options: DriverConnectOptions): Promise<DriverSession>
 }
 
 export interface DatabaseDriverRegistry {
-  forEngine(engine: 'postgresql'): DriverFactory
+  forEngine(engine: DatabaseEngine): DriverFactory
 }

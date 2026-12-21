@@ -1,4 +1,4 @@
-// Create / edit / test a PostgreSQL connection. The password is transient:
+// Create / edit / test a PostgreSQL or MySQL connection. The password is transient:
 // it is sent once over IPC for save/test and never stored in renderer state
 // beyond the form lifecycle.
 
@@ -6,6 +6,7 @@ import { useEffect, useMemo, useState } from 'react'
 import { Loader2 } from 'lucide-react'
 import type {
   DbConnection,
+  DatabaseEngine,
   SslMode,
   ConnectionTestResult
 } from '@shared/models/connection'
@@ -14,6 +15,7 @@ import { useUiStore } from '@renderer/state/ui'
 import { useConnectionsStore } from '@renderer/state/connections'
 
 interface FormState {
+  engine: DatabaseEngine
   name: string
   host: string
   port: number
@@ -37,8 +39,15 @@ interface FormState {
   groupId: string | null
 }
 
+/** what a new connection starts with, per engine */
+const ENGINE_DEFAULTS: Record<DatabaseEngine, { port: number; database: string; username: string }> = {
+  postgresql: { port: 5432, database: 'postgres', username: 'postgres' },
+  mysql: { port: 3306, database: '', username: 'root' }
+}
+
 function blankForm(): FormState {
   return {
+    engine: 'postgresql',
     name: '',
     host: 'localhost',
     port: 5432,
@@ -65,6 +74,7 @@ function blankForm(): FormState {
 
 function formFrom(conn: DbConnection): FormState {
   return {
+    engine: conn.driver,
     name: conn.name,
     host: conn.config.host,
     port: conn.config.port,
@@ -93,11 +103,11 @@ function toConnection(form: FormState, existing: DbConnection | undefined): DbCo
   const now = Date.now()
   return {
     id: existing?.id ?? crypto.randomUUID(),
-    name: form.name.trim() || `${form.database}@${form.host}`,
-    driver: 'postgresql',
+    name: form.name.trim() || `${form.database || form.username}@${form.host}`,
+    driver: form.engine,
     config: {
       host: form.host.trim(),
-      port: Number(form.port) || 5432,
+      port: Number(form.port) || ENGINE_DEFAULTS[form.engine].port,
       database: form.database.trim(),
       username: form.username.trim(),
       ssl: { mode: form.sslMode },
@@ -164,6 +174,20 @@ export function ConnectionFormDialog(): JSX.Element | null {
   if (!dialog) return null
 
   const patch = (p: Partial<FormState>): void => setForm((f) => ({ ...f, ...p }))
+  /** switching engine: fields still at the old engine's defaults take the new one's */
+  const onEngine = (engine: DatabaseEngine): void =>
+    setForm((f) => {
+      const from = ENGINE_DEFAULTS[f.engine]
+      const to = ENGINE_DEFAULTS[engine]
+      return {
+        ...f,
+        engine,
+        port: f.port === from.port ? to.port : f.port,
+        database: f.database === from.database ? to.database : f.database,
+        username: f.username === from.username ? to.username : f.username
+      }
+    })
+  const mysql = form.engine === 'mysql'
   const onProduction = (on: boolean): void =>
     patch({ production: on, color: on && !existing ? 'red' : form.color })
 
@@ -192,14 +216,28 @@ export function ConnectionFormDialog(): JSX.Element | null {
       <div className="modal connection-form" onMouseDown={(e) => e.stopPropagation()}>
         <div className="modal-title">{existing ? 'Edit Connection' : 'New Connection'}</div>
         <div className="form-grid">
+          <label>Engine</label>
+          <select value={form.engine} onChange={(e) => onEngine(e.target.value as DatabaseEngine)} aria-label="Engine">
+            <option value="postgresql">PostgreSQL</option>
+            <option value="mysql">MySQL</option>
+          </select>
           <label>Name</label>
-          <input value={form.name} onChange={(e) => patch({ name: e.target.value })} placeholder="Main PostgreSQL" autoFocus />
+          <input
+            value={form.name}
+            onChange={(e) => patch({ name: e.target.value })}
+            placeholder={mysql ? 'Main MySQL' : 'Main PostgreSQL'}
+            autoFocus
+          />
           <label>Host</label>
           <input value={form.host} onChange={(e) => patch({ host: e.target.value })} />
           <label>Port</label>
           <input type="number" value={form.port} onChange={(e) => patch({ port: Number(e.target.value) })} />
           <label>Database</label>
-          <input value={form.database} onChange={(e) => patch({ database: e.target.value })} />
+          <input
+            value={form.database}
+            onChange={(e) => patch({ database: e.target.value })}
+            placeholder={mysql ? '(optional: every database is listed)' : ''}
+          />
           <label>Username</label>
           <input value={form.username} onChange={(e) => patch({ username: e.target.value })} />
           <label>Password</label>
@@ -212,7 +250,7 @@ export function ConnectionFormDialog(): JSX.Element | null {
           <label>SSL mode</label>
           <select value={form.sslMode} onChange={(e) => patch({ sslMode: e.target.value as SslMode })}>
             <option value="disable">disable</option>
-            <option value="prefer">prefer</option>
+            <option value="prefer">{mysql ? 'prefer (TLS when the server has it)' : 'prefer'}</option>
             <option value="require">require</option>
             <option value="verify-ca">verify-ca</option>
             <option value="verify-full">verify-full</option>
@@ -310,7 +348,7 @@ export function ConnectionFormDialog(): JSX.Element | null {
           </button>
           <span className="spacer" />
           <button className="btn" onClick={closeDialog}>Cancel</button>
-          <button className="btn primary" disabled={saving || !form.database.trim()} onClick={() => void save()}>
+          <button className="btn primary" disabled={saving || (!mysql && !form.database.trim())} onClick={() => void save()}>
             {saving && <Loader2 size={12} className="spin" />}
             {saving ? 'Saving…' : 'Save'}
           </button>

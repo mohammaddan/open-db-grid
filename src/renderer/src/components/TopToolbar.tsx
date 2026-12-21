@@ -7,6 +7,7 @@ import { useSettingsStore } from '@renderer/state/settings'
 import { splitSqlStatements } from '@shared/sql/splitter'
 import { managesOwnTransaction } from '@shared/sql/scriptTransaction'
 import { formatActiveEditor, actions, useShortcutKeys } from '@renderer/lib/shortcuts'
+import { useEngine } from '@renderer/lib/engine'
 
 export function TopToolbar(): JSX.Element {
   const keys = useShortcutKeys()
@@ -23,14 +24,16 @@ export function TopToolbar(): JSX.Element {
   const isRunning = Boolean(activeTab?.running)
   const isBrowse = activeTab?.kind === 'browse'
   const isTxnOpen = tabConnId ? txnState[tabConnId] === 'open' : false
+  // MySQL phase 1: no script transactions and no query plans
+  const mysql = useEngine(tabConnId) === 'mysql'
 
   const defaultOneTxn = useSettingsStore((s) => s.settings.editor.oneTransaction)
   const oneTxn = activeTab?.oneTransaction ?? defaultOneTxn
   const tabSql = activeTab?.kind === 'browse' ? '' : (activeTab?.sql ?? '')
   // the script begins or commits itself: the toggle does not apply
   const ownTxn = useMemo(
-    () => oneTxn && managesOwnTransaction(splitSqlStatements(tabSql).map((s) => s.text)),
-    [oneTxn, tabSql]
+    () => !mysql && oneTxn && managesOwnTransaction(splitSqlStatements(tabSql).map((s) => s.text)),
+    [oneTxn, tabSql, mysql]
   )
 
   const runExecute = () => void actions.execute.run()
@@ -106,7 +109,7 @@ export function TopToolbar(): JSX.Element {
         <Play size={13} /> Run All
       </button>
 
-      {!isBrowse && activeTab && (
+      {!isBrowse && activeTab && !mysql && (
         <button
           className={'btn txn-toggle' + (oneTxn ? ' on' : '') + (oneTxn && ownTxn ? ' idle' : '')}
           aria-pressed={oneTxn}
@@ -124,14 +127,16 @@ export function TopToolbar(): JSX.Element {
         </button>
       )}
 
-      <button
-        className="btn"
-        title={keys.title('EXPLAIN selected statement', 'explain')}
-        onClick={() => void actions.explain.run()}
-        disabled={!tabConnId || isRunning || isBrowse}
-      >
-        <HelpCircle size={13} /> <span className="btn-label">Explain</span>
-      </button>
+      {!mysql && (
+        <button
+          className="btn"
+          title={keys.title('EXPLAIN selected statement', 'explain')}
+          onClick={() => void actions.explain.run()}
+          disabled={!tabConnId || isRunning || isBrowse}
+        >
+          <HelpCircle size={13} /> <span className="btn-label">Explain</span>
+        </button>
+      )}
 
       <button className="btn" title={keys.title('Format SQL', 'format')} onClick={runFormat} disabled={isBrowse}>
         <Wand2 size={13} /> <span className="btn-label">Format</span>
