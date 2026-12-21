@@ -253,6 +253,14 @@ roll back from the toolbar. Statements PostgreSQL refuses in a transaction (`CRE
 CONCURRENTLY`, `VACUUM`, `CREATE DATABASE`, …) are named before anything runs, and a script with
 its own `BEGIN`/`COMMIT` runs as written. Locks are held until the script ends.
 
+**Production tint**: while the active tab runs on a production connection, a band in the
+connection's color crosses the top of the window, a frame goes around it, and the title bar and
+status bar say PRODUCTION (red when the connection keeps the default color). Production tabs keep
+a colored top edge. A `prod` or `production` tag tints the window too, though only the
+Production box makes risky statements ask first. Read-only connections get a quiet READ-ONLY
+label. Settings → Appearance switches between band and frame, band only, or off. Below 1380px the
+less-used toolbar buttons show only their icons.
+
 **Settings** (`Ctrl+,`, the gear in the toolbar, or the command palette): editor font and tab
 size, rows per page and the "load more" row limit, SQL formatting with a live preview, safety
 confirmations, keyboard shortcuts, theme and updates. Changes apply immediately.
@@ -267,7 +275,7 @@ Hints in the toolbar, tooltips and command palette always show the keys in effec
 ## 9. Running the tests
 
 ```bash
-npm run test:unit                    # 219 unit tests (no external deps)
+npm run test:unit                    # 226 unit tests (no external deps)
 
 npm run db:up                        # dockerized PostgreSQL 16 on 127.0.0.1:54329
 npm run test:integration             # 134 tests against the real server
@@ -341,7 +349,5 @@ lists every action with its current keys.
 
 1. **MySQL driver** (+ SQLite for local files) — the registry and shared SQL utilities already
    parameterize by dialect.
-2. **Connection color/tag-driven chrome** — e.g. auto-tint the whole window frame for
-   production-tagged connections.
-3. **macOS and Windows packages** (signed), using the same auto-update pipeline.
-4. **Keyset paging** for deep pages of huge tables.
+2. **macOS and Windows packages** (signed), using the same auto-update pipeline.
+3. **Keyset paging** for deep pages of huge tables.

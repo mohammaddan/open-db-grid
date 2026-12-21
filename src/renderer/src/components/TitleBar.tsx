@@ -5,6 +5,7 @@ import { OpenDBGridLogo } from '@renderer/components/OpenDBGridLogo'
 import { useConnectionsStore } from '@renderer/state/connections'
 import { useEditorStore } from '@renderer/state/editor'
 import { useUiStore } from '@renderer/state/ui'
+import { productionTitle, useEnvironment } from '@renderer/lib/environment'
 
 export function TitleBar(): JSX.Element {
   const keys = useShortcutKeys()
@@ -18,6 +19,7 @@ export function TitleBar(): JSX.Element {
   const connId = activeTab?.connectionId ?? selectedId
   const conn = connId ? connections.find((c) => c.id === connId) : undefined
   const isOpen = connId ? Boolean(openInfo[connId]) : false
+  const env = useEnvironment(conn)
 
   useEffect(() => {
     // Initial check
@@ -68,6 +70,16 @@ export function TitleBar(): JSX.Element {
             <span className={'conn-status-dot' + (isOpen ? ' online' : '')} />
             <span className="conn-name">{conn.name}</span>
             <span className="conn-db">[{conn.config.database}]</span>
+            {env?.kind === 'production' && (
+              <span className="env-label prod" style={{ background: env.color }} title={productionTitle(conn, env)}>
+                PRODUCTION
+              </span>
+            )}
+            {env?.kind === 'read-only' && (
+              <span className="env-label ro" title={`${conn.name} is read-only: writing is blocked by the server`}>
+                READ-ONLY
+              </span>
+            )}
           </div>
         )}
       </div>

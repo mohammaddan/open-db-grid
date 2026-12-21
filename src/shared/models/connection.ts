@@ -97,6 +97,41 @@ export function colorOf(id: string | undefined): ConnectionColor {
 }
 
 // ---------------------------------------------------------------------------
+// Environment marking: how loudly the window says where a tab runs
+// ---------------------------------------------------------------------------
+
+/** tags that mark a connection as production even without the production box */
+export const PRODUCTION_TAGS = ['prod', 'production']
+
+export type ConnectionEnvironment =
+  /** marked production, or tagged so: the window is tinted */
+  | { kind: 'production'; color: string; byTag: boolean }
+  /** read-only: a quiet label */
+  | { kind: 'read-only' }
+  | null
+
+/**
+ * What the window shows for a connection. The production box always counts;
+ * a prod/production tag counts when `tags` is on. The tint is the connection's
+ * color, or red when it has the default (slate) or none.
+ */
+export function connectionEnvironment(
+  conn: Pick<DbConnection, 'production' | 'tags' | 'color' | 'accessMode'> | undefined,
+  opts: { tags: boolean }
+): ConnectionEnvironment {
+  if (!conn) return null
+  const tagged =
+    opts.tags && (conn.tags ?? []).some((t) => PRODUCTION_TAGS.includes(t.trim().toLowerCase()))
+  if (conn.production || tagged) {
+    const known = CONNECTION_COLORS.find((c) => c.id === conn.color)
+    const color = !known || known.id === 'slate' ? colorOf('red').value : known.value
+    return { kind: 'production', color, byTag: !conn.production }
+  }
+  if (conn.accessMode === 'read-only') return { kind: 'read-only' }
+  return null
+}
+
+// ---------------------------------------------------------------------------
 // Safe (read-only) connection editing support
 // ---------------------------------------------------------------------------
 

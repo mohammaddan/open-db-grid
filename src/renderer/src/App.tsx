@@ -23,6 +23,7 @@ import { useUpdatesStore } from './state/updates'
 import { useEditorStore } from './state/editor'
 import { setupShortcuts } from './lib/shortcuts'
 import { PANEL_IDS } from './lib/storageKeys'
+import { useActiveConnection, useEnvironment } from './lib/environment'
 
 export function App(): JSX.Element {
   const initConnections = useConnectionsStore((s) => s.init)
@@ -47,8 +48,18 @@ export function App(): JSX.Element {
     return () => clearInterval(timer)
   }, [])
 
+  // production: tint the window in the connection's color (Settings → Appearance)
+  const tint = useSettingsStore((s) => s.settings.appearance.productionTint)
+  const env = useEnvironment(useActiveConnection())
+  const prod = env?.kind === 'production' && tint !== 'off' ? env : null
+
   return (
-    <div className="app">
+    <div
+      className="app"
+      data-env={prod ? 'production' : undefined}
+      data-env-tint={prod ? tint : undefined}
+      style={prod ? ({ '--env-color': prod.color } as React.CSSProperties) : undefined}
+    >
       <TitleBar />
       <TopToolbar />
       <div className="app-main">

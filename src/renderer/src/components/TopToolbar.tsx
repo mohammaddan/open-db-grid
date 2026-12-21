@@ -142,7 +142,7 @@ export function TopToolbar(): JSX.Element {
       {/* Connection Selector */}
       <select
         className="toolbar-select"
-        style={{ width: 200 }}
+        style={{ flex: '0 1 200px', minWidth: 90 }}
         value={tabConnId ?? ''}
         onChange={(e) => {
           const id = e.target.value || null

@@ -13,7 +13,8 @@ import {
   DEFAULT_SETTINGS,
   INDENT_OPTIONS,
   SETTINGS_LIMITS,
-  type KeywordCase
+  type KeywordCase,
+  type ProductionTint
 } from '@shared/models/settings'
 import { formatSql } from '@shared/sql/formatter'
 
@@ -123,14 +124,14 @@ export function SettingsDialog(): JSX.Element | null {
     if (section === 'results') void patch({ results: d.results })
     if (section === 'formatting') void patch({ formatting: d.formatting })
     if (section === 'safety') void patch({ protection: d.protection })
-    if (section === 'appearance') void patch({ theme: d.theme })
+    if (section === 'appearance') void patch({ theme: d.theme, appearance: d.appearance })
     if (section === 'updates') void patch({ updates: d.updates })
     if (section === 'shortcuts') void patch({ shortcuts: {} })
   }
   const resetAll = (): void => {
     useUiStore.getState().requestConfirm({
       title: 'Reset all settings?',
-      message: 'Editor, results, formatting, safety, shortcuts, updates and theme go back to their defaults.',
+      message: 'Editor, results, formatting, safety, shortcuts, updates, theme and production tint go back to their defaults.',
       confirmLabel: 'Reset all',
       onConfirm: () =>
         void patch({
@@ -140,7 +141,8 @@ export function SettingsDialog(): JSX.Element | null {
           protection: d.protection,
           updates: d.updates,
           shortcuts: {},
-          theme: d.theme
+          theme: d.theme,
+          appearance: d.appearance
         })
     })
   }
@@ -362,6 +364,30 @@ export function SettingsDialog(): JSX.Element | null {
                     </button>
                   ))}
                 </div>
+                <h3 className="settings-subhead">Production connections</h3>
+                <div className="settings-row">
+                  <label htmlFor="set-prodtint">Window tint</label>
+                  <select
+                    id="set-prodtint"
+                    value={settings.appearance.productionTint}
+                    onChange={(e) => void patch({ appearance: { productionTint: e.target.value as ProductionTint } })}
+                  >
+                    <option value="frame">Band and frame</option>
+                    <option value="band">Band only</option>
+                    <option value="off">Off</option>
+                  </select>
+                </div>
+                <span className="settings-hint indent">
+                  While the active tab runs on a production connection, a band in its color crosses the top of the
+                  window and a frame goes around it. Production tabs keep a colored top edge either way.
+                </span>
+                <Toggle
+                  id="set-prodtags"
+                  checked={settings.appearance.tintFromTags}
+                  label="Treat prod/production tags as production"
+                  hint="A connection tagged prod or production is tinted like one marked production. Only the production box asks before running statements."
+                  onChange={(tintFromTags) => void patch({ appearance: { tintFromTags } })}
+                />
               </section>
             )}
           </div>

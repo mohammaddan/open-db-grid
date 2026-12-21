@@ -5,6 +5,7 @@ import { useEditorStore } from '@renderer/state/editor'
 import { useSettingsStore } from '@renderer/state/settings'
 import { AVAILABLE_THEMES } from '@shared/models/settings'
 import { UpdateNotice } from './UpdateNotice'
+import { productionTitle, useEnvironment } from '@renderer/lib/environment'
 
 function formatRows(n: number | undefined): string {
   return n === undefined ? '' : n.toLocaleString('en-US')
@@ -36,6 +37,7 @@ export function StatusBar(): JSX.Element {
   const connId = activeTab?.connectionId ?? selectedId
   const info = connId ? openInfo[connId] : undefined
   const conn = useConnectionsStore((s) => s.connections.find((c) => c.id === connId))
+  const env = useEnvironment(conn)
   const txn = connId ? txnState[connId] : undefined
 
   const result = activeTab?.result
@@ -117,7 +119,11 @@ export function StatusBar(): JSX.Element {
           <ShieldCheck size={12} /> READ ONLY
         </span>
       )}
-      {conn?.production && <span className="status-item prod">PRODUCTION</span>}
+      {conn && env?.kind === 'production' && (
+        <span className="status-item prod" style={{ background: env.color }} title={productionTitle(conn, env)}>
+          PRODUCTION
+        </span>
+      )}
       {txn === 'open' && <span className="status-item txn">● IN TRANSACTION</span>}
 
       <span className="spacer" />

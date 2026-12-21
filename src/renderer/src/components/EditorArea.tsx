@@ -17,12 +17,20 @@ import { parsePlanJson, planFromResultRows, type PlanDoc } from '@shared/plan/pl
 import type { ExecuteResult } from '@shared/models/result'
 import { TableStructureView } from './TableStructureView'
 import { FilterBar } from './FilterBar'
-import { colorOf } from '@shared/models/connection'
+import { colorOf, connectionEnvironment, type DbConnection } from '@shared/models/connection'
+import { useEnvironment } from '@renderer/lib/environment'
 import { useSettingsStore } from '@renderer/state/settings'
 import { PANEL_IDS } from '@renderer/lib/storageKeys'
 
 export function EditorArea(): JSX.Element {
   const keys = useShortcutKeys()
+  const tintFromTags = useSettingsStore((s) => s.settings.appearance.tintFromTags)
+  /** a connection's dot: its production tint when it counts as production */
+  const envOf = (conn: DbConnection) => connectionEnvironment(conn, { tags: tintFromTags })
+  const dotOf = (conn: DbConnection): string => {
+    const env = envOf(conn)
+    return env?.kind === 'production' ? env.color : colorOf(conn.color).value
+  }
   const allTabs = useEditorStore((s) => s.tabs)
   const activeId = useEditorStore((s) => s.activeId)
   const activate = useEditorStore((s) => s.activate)
@@ -146,7 +154,7 @@ export function EditorArea(): JSX.Element {
         <div className="tab-strip-wrapper">
           {currentConn && (
             <div className="tab-connection-badge" title={`Active connection: ${currentConn.name}`}>
-              <span className="dot" style={{ backgroundColor: colorOf(currentConn.color).value }} />
+              <span className="dot" style={{ backgroundColor: dotOf(currentConn) }} />
               <span className="conn-name">{currentConn.name}</span>
             {currentDb && <span className="conn-db">{currentDb}</span>}
             </div>
@@ -177,7 +185,7 @@ export function EditorArea(): JSX.Element {
       <div className="tab-strip-wrapper">
         {currentConn && (
           <div className="tab-connection-badge" title={`Active connection: ${currentConn.name}`}>
-            <span className="dot" style={{ backgroundColor: colorOf(currentConn.color).value }} />
+            <span className="dot" style={{ backgroundColor: dotOf(currentConn) }} />
             <span className="conn-name">{currentConn.name}</span>
             {currentDb && <span className="conn-db">{currentDb}</span>}
           </div>
@@ -283,10 +291,15 @@ export function EditorArea(): JSX.Element {
                 {otherSessions.map((grp) => (
                   <div key={grp.conn.id + '::' + grp.database}>
                     <div className="tab-dropdown-group-header">
-                      <span className="dot" style={{ backgroundColor: colorOf(grp.conn.color).value, width: 6, height: 6, borderRadius: '50%' }} />
+                      <span className="dot" style={{ backgroundColor: dotOf(grp.conn), width: 6, height: 6, borderRadius: '50%' }} />
                       <span>
                         {grp.conn.name} · {grp.database} ({grp.tabs.length})
                       </span>
+                      {envOf(grp.conn)?.kind === 'production' && (
+                        <span className="env-label prod" style={{ background: dotOf(grp.conn) }}>
+                          PROD
+                        </span>
+                      )}
                     </div>
                     {grp.tabs.map((t) => (
                       <div
@@ -326,17 +339,29 @@ function TabChip(props: {
     tab.connectionId ? s.openInfo[tab.connectionId] : undefined
   )
   const color = conn ? colorOf(conn.color) : null
+  const env = useEnvironment(conn)
+  const prod = env?.kind === 'production' ? env : null
 
   return (
     <div
       data-tab-id={tab.id}
-      className={'tab-chip editor-tab' + (active ? ' active' : '')}
+      className={'tab-chip editor-tab' + (active ? ' active' : '') + (prod ? ' prod' : '')}
       onClick={props.onActivate}
       onAuxClick={(e) => {
         if (e.button === 1) props.onClose()
       }}
-      title={conn ? conn.name + (conn.accessMode === 'read-only' ? ' (read-only)' : '') : 'No connection'}
-      style={color && active ? { borderTopColor: color.value } : undefined}
+      title={
+        conn
+          ? conn.name + (prod ? ' (production)' : '') + (conn.accessMode === 'read-only' ? ' (read-only)' : '')
+          : 'No connection'
+      }
+      style={
+        prod
+          ? ({ '--env-color': prod.color, borderTopColor: prod.color } as React.CSSProperties)
+          : color && active
+            ? { borderTopColor: color.value }
+            : undefined
+      }
     >
       {color && <span className="dot" style={{ background: color.value }} />}
       <span className="tab-title">{tab.title}</span>

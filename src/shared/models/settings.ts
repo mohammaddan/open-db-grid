@@ -207,6 +207,15 @@ export interface EditorSettings {
   oneTransaction: boolean
 }
 
+export type ProductionTint = 'frame' | 'band' | 'off'
+
+export interface AppearanceSettings {
+  /** production tabs: band across the top and a frame, the band only, or nothing */
+  productionTint: ProductionTint
+  /** a prod/production tag tints the window like the production box */
+  tintFromTags: boolean
+}
+
 export interface UpdateSettings {
   /** check GitHub releases at start and every few hours */
   autoCheck: boolean
@@ -219,6 +228,7 @@ export interface AppSettings {
   protection: ProtectionSettings
   results: ResultSettings
   editor: EditorSettings
+  appearance: AppearanceSettings
   updates: UpdateSettings
   /** keyboard shortcuts the user changed (absent actions use the defaults) */
   shortcuts: ShortcutOverrides
@@ -239,6 +249,7 @@ export const DEFAULT_SETTINGS: AppSettings = {
   protection: { confirmDangerous: true, blockDestructiveDDL: false },
   results: { pageSize: 500, maxLoadedRows: 500_000, fetchMoreThreshold: 200 },
   editor: { fontSize: 13, tabSize: 4, allowResultEditing: true, oneTransaction: false },
+  appearance: { productionTint: 'frame', tintFromTags: true },
   updates: { autoCheck: true },
   shortcuts: {},
   layout: { sidebarWidth: 300, explorerWidth: 280, editorResultSplit: 55 }
@@ -268,6 +279,7 @@ export const INDENT_OPTIONS: Array<{ value: string; label: string }> = [
 ]
 
 const KEYWORD_CASES: KeywordCase[] = ['upper', 'lower', 'preserve']
+const PRODUCTION_TINTS: ProductionTint[] = ['frame', 'band', 'off']
 
 const isObj = (v: unknown): v is Record<string, unknown> =>
   typeof v === 'object' && v !== null && !Array.isArray(v)
@@ -294,6 +306,7 @@ export function normalizeSettings(raw: unknown): AppSettings {
   const pro = isObj(r.protection) ? r.protection : {}
   const lay = isObj(r.layout) ? r.layout : {}
   const upd = isObj(r.updates) ? r.updates : {}
+  const app = isObj(r.appearance) ? r.appearance : {}
 
   const pageSize = int(res.pageSize, d.results.pageSize, SETTINGS_LIMITS.pageSize)
   const indent = INDENT_OPTIONS.some((o) => o.value === fmt.indent) ? (fmt.indent as string) : d.formatting.indent
@@ -322,6 +335,12 @@ export function normalizeSettings(raw: unknown): AppSettings {
       tabSize: int(ed.tabSize, d.editor.tabSize, SETTINGS_LIMITS.tabSize),
       allowResultEditing: bool(ed.allowResultEditing, d.editor.allowResultEditing),
       oneTransaction: bool(ed.oneTransaction, d.editor.oneTransaction)
+    },
+    appearance: {
+      productionTint: PRODUCTION_TINTS.includes(app.productionTint as ProductionTint)
+        ? (app.productionTint as ProductionTint)
+        : d.appearance.productionTint,
+      tintFromTags: bool(app.tintFromTags, d.appearance.tintFromTags)
     },
     updates: {
       autoCheck: bool(upd.autoCheck, d.updates.autoCheck)
