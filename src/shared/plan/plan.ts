@@ -1,8 +1,10 @@
-// Query plans: PostgreSQL EXPLAIN output (JSON or text) → one tree model with
-// time spent in each step itself, its share of the total, and hotspots.
-// Pure: used by the renderer, main and tests.
+// Query plans: PostgreSQL EXPLAIN output (JSON or text) and MySQL's tree
+// (mysqlPlan.ts) → one tree model with time spent in each step itself, its
+// share of the total, and hotspots. Pure: used by the renderer, main and tests.
 
-export type HotspotKind = 'slow' | 'estimate' | 'seqscan' | 'disk' | 'loops'
+import { looksLikeMysqlTree, parseMysqlTree } from './mysqlPlan'
+
+export type HotspotKind = 'slow' | 'estimate' | 'seqscan' | 'disk' | 'loops' | 'sort' | 'temp'
 
 export interface Hotspot {
   kind: HotspotKind
@@ -219,7 +221,7 @@ export function parsePlanJson(input: unknown): PlanDoc {
   const planning = top['Planning'] as Json | undefined
   const planningBuffers = planning ? bufferText(planning) : undefined
   if (planningBuffers) footer.unshift(['Planning Buffers', planningBuffers])
-  return finish(root, num(top['Planning Time']), num(top['Execution Time']), footer)
+  return finishPlan(root, num(top['Planning Time']), num(top['Execution Time']), footer)
 }
 
 // ---------------------------------------------------------------------------
@@ -346,13 +348,14 @@ export function parsePlanText(text: string): PlanDoc {
   if (!/\(cost=|\(actual|never executed/.test(text) && root.children.length === 0 && root.details.length === 0) {
     throw new Error('This does not look like a PostgreSQL plan.')
   }
-  return finish(root, planningMs, executionMs, footer)
+  return finishPlan(root, planningMs, executionMs, footer)
 }
 
-/** JSON when it looks like JSON, text otherwise */
+/** JSON when it looks like JSON, a MySQL tree when it starts with "->", PostgreSQL text otherwise */
 export function parsePlan(input: string): PlanDoc {
   const t = input.trim()
   if (t.startsWith('[') || t.startsWith('{')) return parsePlanJson(t)
+  if (looksLikeMysqlTree(input)) return parseMysqlTree(input)
   return parsePlanText(input)
 }
 
@@ -375,7 +378,12 @@ const walk = (n: PlanNode, fn: (n: PlanNode, parent: PlanNode | null) => void, p
   for (const c of n.children) walk(c, fn, n)
 }
 
-function finish(root: PlanNode, planningMs: number | undefined, executionMs: number | undefined, footer: Array<[string, string]>): PlanDoc {
+export function finishPlan(
+  root: PlanNode,
+  planningMs: number | undefined,
+  executionMs: number | undefined,
+  footer: Array<[string, string]>
+): PlanDoc {
   let analyzed = false
   let count = 0
   walk(root, (n) => {
@@ -385,6 +393,11 @@ function finish(root: PlanNode, planningMs: number | undefined, executionMs: num
   const doc: PlanDoc = { root, analyzed, planningMs, executionMs, footer, total: 0, nodeCount: count }
   analyzePlan(doc)
   return doc
+}
+
+/** a step's total cost; one printed without a cost (MySQL's "Hash", "Sort") costs what its children do */
+function costOf(n: PlanNode): number {
+  return n.totalCost ?? n.children.reduce((s, c) => s + costOf(c), 0)
 }
 
 /** time per step, shares and hotspots */
@@ -397,6 +410,10 @@ export function analyzePlan(doc: PlanDoc): void {
     const isGather = /^Gather/.test(n.nodeType)
     const below = isGather ? (n.workersLaunched ?? n.workersPlanned ?? 0) + 1 : processes
     for (const c of n.children) inclusive(c, below)
+    // a step printed without times (MySQL's "Hash") takes what its children took
+    if (n.actualTotal === undefined && !n.neverExecuted) {
+      n.inclusiveMs = n.children.reduce((sum, c) => sum + (c.inclusiveMs ?? 0), 0)
+    }
   }
   if (doc.analyzed) inclusive(root, 1)
 
@@ -420,8 +437,8 @@ export function analyzePlan(doc: PlanDoc): void {
       }
       n.exclusiveMs = Math.max(0, own)
     } else {
-      const kids = n.children.reduce((s, c) => s + (c.totalCost ?? 0), 0)
-      n.exclusiveCost = Math.max(0, (n.totalCost ?? 0) - kids)
+      const kids = n.children.reduce((s, c) => s + costOf(c), 0)
+      n.exclusiveCost = Math.max(0, costOf(n) - kids)
     }
   })
   let total = 0
@@ -466,7 +483,7 @@ export function analyzePlan(doc: PlanDoc): void {
           })
         }
       }
-      if (n.nodeType === 'Nested Loop' && n.children.length >= 2) {
+      if (/^Nested loop/i.test(n.nodeType) && n.children.length >= 2) {
         const inner = n.children[1]
         if ((inner.loops ?? 0) >= 1000) {
           n.hotspots.push({

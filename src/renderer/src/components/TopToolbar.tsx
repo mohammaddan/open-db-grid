@@ -7,7 +7,7 @@ import { useSettingsStore } from '@renderer/state/settings'
 import { splitSqlStatements } from '@shared/sql/splitter'
 import { managesOwnTransaction } from '@shared/sql/scriptTransaction'
 import { formatActiveEditor, actions, useShortcutKeys } from '@renderer/lib/shortcuts'
-import { useEngine } from '@renderer/lib/engine'
+import { supports, useEngine } from '@renderer/lib/engine'
 
 export function TopToolbar(): JSX.Element {
   const keys = useShortcutKeys()
@@ -25,7 +25,10 @@ export function TopToolbar(): JSX.Element {
   const isBrowse = activeTab?.kind === 'browse'
   const isTxnOpen = tabConnId ? txnState[tabConnId] === 'open' : false
   // MySQL phase 1: no script transactions and no query plans
-  const mysql = useEngine(tabConnId) === 'mysql'
+  const engine = useEngine(tabConnId)
+  const mysql = engine === 'mysql'
+  // re-evaluated when the engine changes
+  const canExplain = engine !== null && supports(tabConnId, 'explain')
 
   const defaultOneTxn = useSettingsStore((s) => s.settings.editor.oneTransaction)
   const oneTxn = activeTab?.oneTransaction ?? defaultOneTxn
@@ -127,7 +130,7 @@ export function TopToolbar(): JSX.Element {
         </button>
       )}
 
-      {!mysql && (
+      {canExplain && (
         <button
           className="btn"
           title={keys.title('EXPLAIN selected statement', 'explain')}

@@ -3,7 +3,7 @@
 // right. Arrow keys move the selection; left/right fold.
 
 import { useEffect, useMemo, useRef, useState } from 'react'
-import { AlertTriangle, ChevronDown, ChevronRight, Clock, Database, HardDrive, Repeat, Target } from 'lucide-react'
+import { AlertTriangle, ArrowUpDown, ChevronDown, ChevronRight, Clock, Database, HardDrive, Layers, Repeat, Target } from 'lucide-react'
 import { fmtCount, fmtMs, type HotspotKind, type PlanDoc, type PlanNode } from '@shared/plan/plan'
 
 const HOTSPOT_ICON: Record<HotspotKind, JSX.Element> = {
@@ -11,14 +11,18 @@ const HOTSPOT_ICON: Record<HotspotKind, JSX.Element> = {
   estimate: <Target size={11} />,
   seqscan: <Database size={11} />,
   disk: <HardDrive size={11} />,
-  loops: <Repeat size={11} />
+  loops: <Repeat size={11} />,
+  sort: <ArrowUpDown size={11} />,
+  temp: <Layers size={11} />
 }
 const HOTSPOT_LABEL: Record<HotspotKind, string> = {
   slow: 'Slow',
   estimate: 'Row estimate',
   seqscan: 'Full scan',
   disk: 'Disk',
-  loops: 'Many loops'
+  loops: 'Many loops',
+  sort: 'Sort',
+  temp: 'Temporary table'
 }
 
 interface Row {
@@ -108,8 +112,17 @@ export function PlanView({ doc }: { doc: PlanDoc }): JSX.Element {
           </>
         ) : (
           <span>
-            Estimated cost <strong>{doc.root.totalCost?.toLocaleString('en-US') ?? '?'}</strong>
-            <span className="muted"> · run Explain Analyze for real times</span>
+            {doc.root.totalCost !== undefined ? (
+              <>
+                Estimated cost <strong>{doc.root.totalCost.toLocaleString('en-US')}</strong>
+                <span className="muted"> · run Explain Analyze for real times</span>
+              </>
+            ) : (
+              // MySQL's classic EXPLAIN (a single-table UPDATE or DELETE): estimates only, no ANALYZE
+              <>
+                Estimated rows only<span className="muted"> · MySQL can't analyze this statement</span>
+              </>
+            )}
           </span>
         )}
         <span>{doc.nodeCount} steps</span>
@@ -210,7 +223,8 @@ function PlanDetails({ node, analyzed }: { node: PlanNode; analyzed: boolean }):
   if (node.planRows !== undefined) stats.push(['Estimated rows', fmtCount(node.planRows)])
   if (node.rowsRemoved !== undefined) stats.push(['Removed by filter', fmtCount(node.rowsRemoved)])
   if (node.totalCost !== undefined) {
-    stats.push(['Cost', `${node.startupCost?.toFixed(2)} .. ${node.totalCost.toFixed(2)}`])
+    // MySQL usually prints one cost, PostgreSQL startup .. total
+    stats.push(['Cost', node.startupCost !== undefined ? `${node.startupCost.toFixed(2)} .. ${node.totalCost.toFixed(2)}` : node.totalCost.toFixed(2)])
     if (!analyzed) stats.push(['Cost of this step', `${(node.exclusiveCost ?? 0).toFixed(2)} (${Math.round(node.share * 100)}%)`])
   }
   if (node.planWidth !== undefined) stats.push(['Row width', `${node.planWidth} bytes`])

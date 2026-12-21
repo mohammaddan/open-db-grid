@@ -520,11 +520,13 @@ function planOf(result: ExecuteResult | null): PlanDoc | null {
     }
   }
   const cols = result.columns ?? result.page?.columns
-  if (!result.page || cols?.length !== 1 || cols[0].name !== 'QUERY PLAN') return null
+  // PostgreSQL names the column QUERY PLAN; MySQL's EXPLAIN FORMAT=TREE / ANALYZE, EXPLAIN
+  const name = cols?.length === 1 ? cols[0].name : null
+  if (!result.page || (name !== 'QUERY PLAN' && name !== 'EXPLAIN')) return null
   // only part of a long plan is loaded: a tree of it would be wrong
   if (result.page.hasMore) return null
   const lines = result.page.rows.map((r) => {
-    const v = r['QUERY PLAN']
+    const v = r[name]
     return typeof v === 'string' ? v : JSON.stringify(v)
   })
   return planFromResultRows(lines)

@@ -24,6 +24,11 @@ import type { FieldPacket, Pool, PoolConnection, PoolOptions, ResultSetHeader } 
 import type { DriverSession } from './DatabaseDriver'
 import type { createSshTunnel } from './ssh'
 import { DatabaseError, cleanErrorMessage } from './errors'
+import { ImportCancelled, insertFileIntoTable } from './mysqlImport'
+import type { CopyFileInput } from './postgresImport'
+import { ImportParseError } from '@shared/import/parse'
+import type { ImportResult } from '@shared/models/importData'
+import { classicExplainToTree } from '@shared/plan/mysqlPlan'
 import { streamExport } from './postgresExport'
 import { mapResultKind } from './postgresHelpers'
 import {
@@ -68,7 +73,7 @@ import type {
 import type { TransactionStatus } from '@shared/models/transactions'
 import { classifyStatement, transactionControl, type TransactionControl } from '@shared/sql/classifier'
 import { buildBrowseSql, buildWhereClause, type FilterCondition } from '@shared/sql/filters'
-import { qualifiedName, quoteIdentIn } from '@shared/sql/dialect'
+import { qualifiedName, quoteIdentIn, quoteLiteralIn } from '@shared/sql/dialect'
 import {
   afterPredicate,
   orderByClause,
@@ -122,6 +127,19 @@ const IMPLICIT_COMMIT =
   'MySQL committed the open transaction: this statement commits implicitly. A new statement runs outside any transaction.'
 
 /** Stop pressed: SLEEP and BENCHMARK end normally on KILL QUERY, so say it here */
+interface ImportJob {
+  cancelled: boolean
+  /** committing or rolling back: a cancel no longer applies */
+  finishing: boolean
+  threadId?: number
+  killing?: Promise<void>
+}
+
+/** "UPDATE", "DELETE"… for the classic-EXPLAIN tree's top line */
+function classify(sql: string): string {
+  return classifyStatement(sql, 'mysql').keyword || 'Statement'
+}
+
 const cancelledError = (): DatabaseError => new DatabaseError({ message: 'Query cancelled.', code: String(ER_QUERY_INTERRUPTED) })
 
 const NOT_AVAILABLE = (what: string): DatabaseError =>
@@ -301,6 +319,7 @@ export class MysqlDriverSession implements DriverSession {
   private currentDb: string | null
   /** the database each pooled connection was last set to */
   private connDb = new WeakMap<PoolConnection, string | null>()
+  private imports = new Map<string, ImportJob>()
 
   constructor(
     private readonly conn: DbConnection,
@@ -1469,10 +1488,133 @@ export class MysqlDriverSession implements DriverSession {
   // Not in MySQL phase 1 (the UI hides these)
   // -------------------------------------------------------------------------
 
-  async importFile(): Promise<never> {
-    throw NOT_AVAILABLE('File import')
+  async importFile(
+    importId: string,
+    input: CopyFileInput,
+    mode: 'append' | 'replace',
+    onProgress: (rows: number, bytesRead: number) => void
+  ): Promise<ImportResult> {
+    if (this.readOnly) {
+      throw new DatabaseError({ message: 'This connection is read-only — importing data is not allowed.', sqlState: '25006' })
+    }
+    const startedAt = Date.now()
+    const job: ImportJob = { cancelled: false, finishing: false }
+    this.imports.set(importId, job)
+    const lease = await this.checkout()
+    const inUserTxn = !lease.owned
+    let begun = false
+    let broken = false
+    let restoreMode: string | undefined
+    const cancelled = (): DatabaseError =>
+      new DatabaseError({ message: 'Import cancelled. No rows were added.', code: 'ODG_IMPORT_CANCELLED' })
+    try {
+      const columns = await mysqlColumns(this.q(lease), input.schema, input.table)
+      if (columns.length === 0) throw new DatabaseError({ message: `Table ${input.schema}.${input.table} was not found.` })
+      const byName = new Map(columns.map((c) => [c.name, c]))
+      const targets = input.mapping.filter((c): c is string => c !== null)
+      if (new Set(targets).size !== targets.length) {
+        throw new DatabaseError({ message: 'Each table column can be filled from one file column only.' })
+      }
+      for (const name of targets) {
+        const col = byName.get(name)
+        if (!col) throw new DatabaseError({ message: `Column "${name}" does not exist in ${input.schema}.${input.table}.` })
+        if (col.generated) throw new DatabaseError({ message: `Column "${name}" is generated and cannot be imported into.` })
+      }
+      if (job.cancelled) throw cancelled()
+
+      // a value that doesn't fit is an error, not a warning and a 0, whatever the server's sql_mode
+      const mode0 = String((await run(lease.conn, 'SELECT @@SESSION.sql_mode AS m')).rows?.[0]?.m ?? '')
+      if (!/\bSTRICT_ALL_TABLES\b/.test(mode0)) {
+        await run(lease.conn, `SET SESSION sql_mode = ${quoteLiteralIn('mysql', mode0 ? `${mode0},STRICT_ALL_TABLES` : 'STRICT_ALL_TABLES')}`)
+        restoreMode = mode0
+      }
+
+      await run(lease.conn, inUserTxn ? 'SAVEPOINT odg_import' : 'START TRANSACTION')
+      begun = true
+      // KILL QUERY needs the connection's thread
+      job.threadId = lease.conn.threadId ?? undefined
+
+      const qualified = qualifiedName('mysql', input.schema, input.table)
+      let deletedRows: number | undefined
+      if (mode === 'replace') {
+        // DELETE, not TRUNCATE: TRUNCATE commits, and fails on referenced tables
+        deletedRows = (await run(lease.conn, `DELETE FROM ${qualified}`)).header?.affectedRows ?? 0
+      }
+      if (job.cancelled) throw cancelled()
+      const rows = await insertFileIntoTable(input, columns, {
+        run: async (sql) => ({ affectedRows: (await run(lease.conn, sql)).header?.affectedRows ?? 0 }),
+        cancelled: () => job.cancelled,
+        onProgress,
+        inTransaction: () =>
+          run(lease.conn, 'DO 0')
+            .then((r) => r.header !== undefined && (r.header.serverStatus & SERVER_STATUS_IN_TRANS) !== 0)
+            .catch(() => false)
+      })
+
+      // past this point a cancel no longer applies
+      job.finishing = true
+      if (job.cancelled) throw cancelled()
+      await run(lease.conn, inUserTxn ? 'RELEASE SAVEPOINT odg_import' : 'COMMIT')
+      begun = false
+      this.browseCounts.clear()
+      this.tableKeys.clear()
+      if (!inUserTxn) {
+        // fresh row estimates for the table tab; ANALYZE TABLE commits, so only here
+        await run(lease.conn, `ANALYZE TABLE ${qualified}`).catch(() => undefined)
+      }
+      // InnoDB moves AUTO_INCREMENT past explicit ids itself: nothing to adjust
+      return { rows, durationMs: Date.now() - startedAt, deletedRows, sequencesAdjusted: [], inTransaction: inUserTxn }
+    } catch (err) {
+      job.finishing = true
+      await job.killing
+      if (begun) {
+        try {
+          if (inUserTxn) {
+            await run(lease.conn, 'ROLLBACK TO SAVEPOINT odg_import')
+            await run(lease.conn, 'RELEASE SAVEPOINT odg_import')
+          } else {
+            await run(lease.conn, 'ROLLBACK')
+          }
+        } catch {
+          broken = true
+        }
+      }
+      if (job.cancelled || err instanceof ImportCancelled) throw cancelled()
+      if (err instanceof DatabaseError) throw err
+      if (err instanceof ImportParseError) throw new DatabaseError({ message: err.message, code: 'ODG_IMPORT_PARSE' })
+      const info = toMysqlError(err)
+      const where = (err as { where?: string }).where
+      let message = where ? `${where}: ${info.message}` : info.message
+      if ((err as { errno?: number }).errno === ER_LOCK_DEADLOCK) {
+        message += inUserTxn
+          ? '\nMySQL rolled back the whole transaction (deadlock): the earlier statements in it were undone. No rows were added.'
+          : '\nMySQL rolled back the import (deadlock). No rows were added.'
+      }
+      throw new DatabaseError({ ...info, message })
+    } finally {
+      this.imports.delete(importId)
+      if (restoreMode !== undefined && !broken) {
+        await run(lease.conn, `SET SESSION sql_mode = ${quoteLiteralIn('mysql', restoreMode)}`).catch(() => {
+          // a connection left in another mode must not be reused as it is
+          if (lease.owned) lease.dirty = true
+          else if (this.txnLease) this.txnLease.dirty = true
+        })
+      }
+      if (inUserTxn && broken) this.dropTxn(true)
+      lease.release(broken)
+    }
   }
-  async cancelImport(): Promise<void> {}
+
+  /** stops a running import: between batches, or the INSERT running now */
+  async cancelImport(importId: string): Promise<void> {
+    const job = this.imports.get(importId)
+    if (!job || job.cancelled || job.finishing) return
+    job.cancelled = true
+    if (job.threadId) {
+      job.killing = this.kill(job.threadId).catch(() => undefined)
+      await job.killing
+    }
+  }
   async tableDesign(): Promise<never> {
     throw NOT_AVAILABLE('The table designer')
   }
@@ -1483,9 +1625,46 @@ export class MysqlDriverSession implements DriverSession {
   async schemaSnapshot(): Promise<never> {
     throw NOT_AVAILABLE('Schema diff')
   }
-  async explain(): Promise<ExplainResult> {
-    throw NOT_AVAILABLE('Query plans')
+  /**
+   * The plan as MySQL's tree (EXPLAIN FORMAT=TREE; EXPLAIN ANALYZE prints the
+   * same tree with actual times). Statements the tree can't show (a
+   * single-table UPDATE or DELETE) come from the classic EXPLAIN instead.
+   */
+  async explain(sql: string, analyze: boolean): Promise<ExplainResult> {
+    const startedAt = Date.now()
+    const lease = await this.checkout()
+    const key = randomUUID()
+    const flight: InFlight = { threadId: lease.conn.threadId ?? 0, cancelled: false }
+    this.inFlight.set(key, flight)
+    // EXPLAIN ANALYZE runs the statement: undo it afterwards, so profiling a
+    // multi-table UPDATE or DELETE never changes data
+    const inUserTxn = !lease.owned
+    const guard = analyze ? (inUserTxn ? 'SAVEPOINT odg_explain' : 'START TRANSACTION') : null
+    try {
+      if (guard) await run(lease.conn, guard)
+      // on one line with the statement, so error line numbers still match it
+      const tree = await run(lease.conn, `${analyze ? 'EXPLAIN ANALYZE' : 'EXPLAIN FORMAT=TREE'} ${sql}`)
+      let text = String(Object.values(tree.rows?.[0] ?? {})[0] ?? '')
+      let analyzed = analyze
+      if (/^->\s*<not executable by iterator executor>\s*$/.test(text.trim())) {
+        const classic = await run(lease.conn, `EXPLAIN ${sql}`)
+        text = classicExplainToTree(classify(sql), (classic.rows ?? []) as Record<string, unknown>[])
+        analyzed = false
+      }
+      const rows = text.split('\n').filter((l) => l.trim() !== '')
+      return { rows, analyzed, durationMs: Date.now() - startedAt }
+    } catch (err) {
+      throw new DatabaseError(toMysqlError(err, sql))
+    } finally {
+      if (guard) {
+        await run(lease.conn, inUserTxn ? 'ROLLBACK TO SAVEPOINT odg_explain' : 'ROLLBACK').catch(() => undefined)
+        if (inUserTxn) await run(lease.conn, 'RELEASE SAVEPOINT odg_explain').catch(() => undefined)
+      }
+      this.inFlight.delete(key)
+      lease.release()
+    }
   }
+
 
   // -------------------------------------------------------------------------
 

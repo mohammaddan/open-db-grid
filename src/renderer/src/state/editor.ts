@@ -866,7 +866,10 @@ async cancelRun(tabId) {
         title: 'Explain Analyze runs this statement',
         message:
           'Your transaction is open, so the statement runs on a savepoint inside it and is rolled back to that savepoint afterwards. Your earlier work in the transaction is kept.',
-        detail: 'Triggers still fire and sequences still advance.',
+        detail:
+          dialect === 'mysql'
+            ? 'Triggers still fire and AUTO_INCREMENT counters still advance.'
+            : 'Triggers still fire and sequences still advance.',
         confirmLabel: 'Run Explain Analyze',
         onConfirm: () => void get().explain(tabId, analyze, true)
       })

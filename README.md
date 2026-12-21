@@ -138,7 +138,7 @@ compose.yaml
 - **Errors:** PG fields (`SQLSTATE`, `position`, `detail`, `hint`, `context`) are surfaced in the
   result pane; `position` is underlined in the editor.
 
-### MySQL (phase 1)
+### MySQL
 
 Pick **MySQL** as the engine in the connection form (port 3306; the database is optional, since
 every database the user can see is listed). Tested against MySQL 8.4; MariaDB is untested.
@@ -171,6 +171,25 @@ every database the user can see is listed). Tested against MySQL 8.4; MariaDB is
   sort with NULLs placed as in PostgreSQL, cell edits, adding and deleting rows on tables with a
   primary key (new rows are read back by key, `AUTO_INCREMENT` included), CSV/JSON/TSV export.
   Binary values show as `0x…` and are not editable.
+- **Import** (CSV, TSV, JSON, JSON lines into an existing table, append or replace) uses the same
+  dialog as PostgreSQL. Rows go in as multi-row `INSERT`s of up to 1,000 rows in one transaction
+  (a savepoint inside yours), so a failed or stopped import adds nothing; `LOAD DATA LOCAL` stays
+  off. It runs in strict mode (`STRICT_ALL_TABLES`, the session's own mode is restored after), so a
+  value that doesn't fit is an error even on servers that would store 0 with a warning. Errors
+  name the file line, also for errors MySQL reports without a row (NULL into NOT NULL, duplicate
+  keys, foreign keys). `true`/`false` fill BOOLEAN columns, digits fill BIT columns and
+  `0x…` fills binary columns, as the grid shows them; a JSON key that is missing takes the column
+  default. Replace deletes with `DELETE` (it is refused while other tables' rows reference the
+  rows). InnoDB moves `AUTO_INCREMENT` past imported ids by itself.
+- **Query plans:** Explain uses `EXPLAIN FORMAT=TREE` and Explain Analyze `EXPLAIN ANALYZE`
+  (MySQL 8.0.18+), shown in the same plan view as PostgreSQL plans: steps, cost or own time, rows
+  per loop against estimates, and hotspots (a filtered table scan that discards most rows, a sort
+  of many rows MySQL can't read in index order (filesort), a temporary table, a nested loop's
+  inner side run many times, estimates far off). Explain Analyze runs the statement
+  inside a transaction (or savepoint) that is rolled back. A single-table `UPDATE` or `DELETE`,
+  which the tree format can't show, comes from the classic `EXPLAIN` with row estimates only.
+  `EXPLAIN ANALYZE …` typed in the editor shows as a plan too, and tree plans pasted from the
+  `mysql` client open with **Open Query Plan from Clipboard**.
 
 ## 5. How read-only mode works (three layers)
 
@@ -327,11 +346,11 @@ Hints in the toolbar, tooltips and command palette always show the keys in effec
 ## 9. Running the tests
 
 ```bash
-npm run test:unit                    # 264 unit tests (no external deps)
+npm run test:unit                    # 284 unit tests (no external deps)
 
 npm run db:up                        # dockerized PostgreSQL 16 on 127.0.0.1:54329
 npm run db:mysql:up                  # dockerized MySQL 8.4 on 127.0.0.1:33069
-npm run test:integration             # 181 tests: 148 PostgreSQL, 33 MySQL
+npm run test:integration             # 197 tests: 148 PostgreSQL, 49 MySQL
 npm run db:down
 npm run db:mysql:down
 
@@ -347,7 +366,9 @@ parity, parallel timing, spill and scan hotspots), catalog metadata, error `SQLS
 performance (background counts, connection-pool limits). MySQL: explorer and structure, streamed
 paging forward and back, `KILL QUERY` (also on `SLEEP`), pooled-connection reuse, `CALL` result sets, `USE`, error codes and positions,
 read-only enforcement by the server, transactions, implicit commits (failed DDL too), deadlocks, keyset
-paging and sort, filters (a `?` in values and names), edits with `AUTO_INCREMENT` read-back, export.
+paging and sort, filters (a `?` in values and names), edits with `AUTO_INCREMENT` read-back, export,
+import (100k typed rows, error lines with and without a row from MySQL, foreign keys, JSON, strict
+mode on lenient sessions, cancel inside a transaction), and query plans (tree, ANALYZE, classic fallback, rollback of ANALYZE).
 
 Headless sanity check (CI): `xvfb-run -a electron scripts/full-app-check.js --no-sandbox` —
 verifies the real main process boots, the IPC bridge is present, and React mounts.
@@ -378,9 +399,9 @@ lists every action with its current keys.
 
 ## 11. Known limitations
 
-- **Not yet for MySQL** (hidden for MySQL connections): the table designer, schema diff, file
-  import, query plans (Explain) and "One transaction" script runs. Query results don't link
-  foreign-key cells to their tables (table tabs do). MariaDB is untested.
+- **Not yet for MySQL** (hidden for MySQL connections): the table designer, schema diff and
+  "One transaction" script runs. Query results don't link foreign-key cells to their tables
+  (table tabs do). MariaDB is untested.
 - MySQL session state (`SET`, user variables, temporary tables) lasts one statement outside a
   transaction; see §4.
 - SQLite and SQL Server await a driver implementation (the interface is ready).
@@ -410,6 +431,6 @@ lists every action with its current keys.
 
 ## 12. Recommended next features
 
-1. **MySQL phase 2** (table designer, import, query plans, schema diff) and **SQLite** for local
-   files — the registry and shared SQL utilities already take a dialect.
+1. **MySQL phase 2b** (table designer, schema diff) and **SQLite** for local files — the registry
+   and shared SQL utilities already take a dialect.
 2. **macOS and Windows packages** (signed), using the same auto-update pipeline.

@@ -5,7 +5,7 @@ import type { SqlDialect } from '@shared/sql/dialect'
 import type { SqlDialectId } from '@shared/sql/formatter'
 import { useConnectionsStore } from '@renderer/state/connections'
 
-/** features some engines don't have yet (MySQL phase 1) */
+/** features some engines don't have yet (MySQL: designer, diff, one-transaction runs) */
 export type EngineFeature = 'designer' | 'import' | 'diff' | 'explain' | 'scriptTransaction'
 
 const FEATURE_NAMES: Record<EngineFeature, string> = {
@@ -18,7 +18,7 @@ const FEATURE_NAMES: Record<EngineFeature, string> = {
 
 const UNSUPPORTED: Record<DatabaseEngine, ReadonlySet<EngineFeature>> = {
   postgresql: new Set(),
-  mysql: new Set(['designer', 'import', 'diff', 'explain', 'scriptTransaction'])
+  mysql: new Set(['designer', 'diff', 'scriptTransaction'])
 }
 
 export const ENGINE_LABELS: Record<DatabaseEngine, string> = { postgresql: 'PostgreSQL', mysql: 'MySQL' }

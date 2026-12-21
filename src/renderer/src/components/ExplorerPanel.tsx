@@ -316,13 +316,17 @@ export function ExplorerPanel(): JSX.Element {
                         label: 'View Structure',
                         action: () => void openStructure(activeConnectionId, { schema: t.schema, table: t.name })
                       },
-                      ...(canImport(activeConnectionId) && (!t.kind || t.kind === 'table')
+                      ...(canDesign(activeConnectionId) && (!t.kind || t.kind === 'table')
                         ? [
                             {
                               label: 'Edit Table…',
                               action: () =>
                                 useUiStore.getState().openDesigner({ connectionId: activeConnectionId, schema: t.schema, table: t.name })
-                            },
+                            }
+                          ]
+                        : []),
+                      ...(canImport(activeConnectionId) && (!t.kind || t.kind === 'table')
+                        ? [
                             {
                               label: 'Import Data…',
                               action: () =>
@@ -414,12 +418,16 @@ function ExplorerNodeRow(props: {
                 void openStructure(connId, target)
               }
             },
-            ...(node.kind === 'table' && canImport(connId)
+            ...(node.kind === 'table' && canDesign(connId)
               ? [
                   {
                     label: 'Edit Table…',
                     action: () => useUiStore.getState().openDesigner({ connectionId: connId, ...target })
-                  },
+                  }
+                ]
+              : []),
+            ...(node.kind === 'table' && canImport(connId)
+              ? [
                   {
                     label: 'Import Data…',
                     action: () => useUiStore.getState().openImport({ connectionId: connId, target })
@@ -428,7 +436,7 @@ function ExplorerNodeRow(props: {
               : [])
           ]
         : []),
-      ...(newTableSchema && canImport(connId)
+      ...(newTableSchema && canDesign(connId)
         ? [
             {
               label: 'New Table…',
@@ -497,8 +505,10 @@ function ExplorerNodeRow(props: {
 }
 
 /** import and the designer are offered on writable connections whose engine has them */
-function canImport(connectionId: string | null): boolean {
+function writable(connectionId: string | null, feature: 'import' | 'designer'): boolean {
   if (!connectionId) return false
   const conn = useConnectionsStore.getState().connections.find((c) => c.id === connectionId)
-  return Boolean(conn) && conn?.accessMode !== 'read-only' && supports(connectionId, 'import') && supports(connectionId, 'designer')
+  return Boolean(conn) && conn?.accessMode !== 'read-only' && supports(connectionId, feature)
 }
+const canImport = (connectionId: string | null): boolean => writable(connectionId, 'import')
+const canDesign = (connectionId: string | null): boolean => writable(connectionId, 'designer')
