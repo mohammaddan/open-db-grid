@@ -37,6 +37,12 @@ export interface DesignDialogRequest {
   table?: string
 }
 
+export interface DiffDialogRequest {
+  /** the schema to start from; the other side is picked in the dialog */
+  connectionId: string | null
+  schema: string
+}
+
 interface UiState {
   paletteOpen: boolean
   historyOpen: boolean
@@ -52,6 +58,7 @@ interface UiState {
   designDirty: boolean
   /** bumped after the designer changed a table, so structure views reload */
   designVersion: number
+  diffDialog: DiffDialogRequest | null
   confirm: ConfirmRequest | null
   prompt: PromptRequest | null
   toasts: Toast[]
@@ -75,6 +82,8 @@ interface UiState {
   setDesignBusy: (busy: boolean) => void
   setDesignDirty: (dirty: boolean) => void
   bumpDesignVersion: () => void
+  openDiff: (req: DiffDialogRequest) => void
+  closeDiff: () => void
   requestConfirm: (req: ConfirmRequest) => void
   dismissConfirm: () => void
   requestPrompt: (req: PromptRequest) => void
@@ -96,6 +105,7 @@ export const useUiStore = create<UiState>((set) => ({
   designBusy: false,
   designDirty: false,
   designVersion: 0,
+  diffDialog: null,
   confirm: null,
   prompt: null,
   toasts: [],
@@ -132,6 +142,8 @@ export const useUiStore = create<UiState>((set) => ({
   setDesignBusy: (busy) => set({ designBusy: busy }),
   setDesignDirty: (dirty) => set({ designDirty: dirty }),
   bumpDesignVersion: () => set((s) => ({ designVersion: s.designVersion + 1 })),
+  openDiff: (req) => set({ diffDialog: req, paletteOpen: false }),
+  closeDiff: () => set({ diffDialog: null }),
   requestConfirm: (req) => set({ confirm: req }),
   dismissConfirm: () => set({ confirm: null }),
   requestPrompt: (req) => set({ prompt: req }),

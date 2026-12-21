@@ -75,6 +75,19 @@ describe('splitSqlStatements', () => {
   })
 })
 
+describe('function bodies', () => {
+  it('keeps a BEGIN ATOMIC body whole, CASE … END included', () => {
+    const fn =
+      'CREATE FUNCTION f(a int) RETURNS int LANGUAGE sql BEGIN ATOMIC\n SELECT 1;\n SELECT CASE WHEN a > 0 THEN 1 ELSE 2 END;\nEND'
+    expect(splitSqlStatements(`BEGIN;\n${fn};\nCOMMIT;`).map((s) => s.text)).toEqual(['BEGIN', fn, 'COMMIT'])
+  })
+
+  it('does not close a $$ body at $1', () => {
+    const fn = 'CREATE FUNCTION f(int) RETURNS int LANGUAGE sql AS $$ select $1; select 2; $$'
+    expect(splitSqlStatements(`${fn}; select 3`).map((s) => s.text)).toEqual([fn, 'select 3'])
+  })
+})
+
 describe('statementAtOffset', () => {
   const sql = 'select 1;\nselect 2;\nselect 3;'
 

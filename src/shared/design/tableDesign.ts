@@ -32,8 +32,12 @@ export interface DesignColumn {
   comment: string
   /** '' none, 'a' GENERATED ALWAYS, 'd' BY DEFAULT (set on new columns only) */
   identity: '' | 'a' | 'd'
-  /** stored generated expression; loaded columns only, not editable */
+  /** generated-column expression; loaded columns only, not editable */
   generatedExpr: string
+  /** the generated column is computed on read, not stored (PostgreSQL 18) */
+  virtual?: boolean
+  /** quoted collation name when it is not the type's own; loaded columns only */
+  collation?: string
   /** comes from a parent table: cannot be renamed, retyped or dropped here */
   inherited: boolean
   dropped: boolean
@@ -62,7 +66,7 @@ export interface DesignConstraint {
   onDelete: FkAction
   /** new foreign key on an existing table: add without checking rows, check after */
   notValid: boolean
-  /** loaded: pg_get_constraintdef, shown as is */
+  /** loaded: pg_get_constraintdef, shown as is; on a new constraint (schema diff) used as its SQL */
   definition: string
   dropped: boolean
 }
@@ -80,7 +84,7 @@ export interface DesignIndex {
   where: string
   /** new index on an existing table: build without blocking writes, after the commit */
   concurrently: boolean
-  /** loaded: pg_get_indexdef */
+  /** loaded: pg_get_indexdef; on a new index (schema diff) used as its SQL */
   definition: string
   /** loaded index on expressions: kept or dropped, not edited */
   expression: boolean
@@ -144,6 +148,7 @@ export type DesignOp =
   | 'rename-index'
   | 'add-column'
   | 'alter-type'
+  | 'alter-identity'
   | 'drop-default'
   | 'set-default'
   | 'set-not-null'
@@ -272,15 +277,18 @@ export function withCascadedDrops(draft: TableDesign): { design: TableDesign; ca
 const VOLATILE_DEFAULT = /\b(random|gen_random_uuid|uuid_generate_v\d\w*|clock_timestamp|timeofday|nextval)\s*\(/i
 const SERIAL_TYPE = /^\s*(small|big)?serial\d?\s*$/i
 
-function columnDef(c: DesignColumn): string {
+export function columnDef(c: DesignColumn): string {
   let s = `${quoteIdent(c.name)} ${c.type.trim()}`
-  if (c.identity) s += ` GENERATED ${c.identity === 'a' ? 'ALWAYS' : 'BY DEFAULT'} AS IDENTITY`
+  if (c.collation) s += ` COLLATE ${c.collation}`
+  if (c.generatedExpr) s += ` GENERATED ALWAYS AS (${c.generatedExpr}) ${c.virtual ? 'VIRTUAL' : 'STORED'}`
+  else if (c.identity) s += ` GENERATED ${c.identity === 'a' ? 'ALWAYS' : 'BY DEFAULT'} AS IDENTITY`
   else if (c.defaultExpr.trim()) s += ` DEFAULT ${c.defaultExpr.trim()}`
   if (!c.nullable) s += ' NOT NULL'
   return s
 }
 
 function constraintBody(c: DesignConstraint, colName: (key: string) => string): string {
+  if (c.definition) return c.definition
   const cols = (keys: string[]): string => keys.map((k) => quoteIdent(colName(k))).join(', ')
   switch (c.kind) {
     case 'p':
@@ -324,7 +332,7 @@ function validate(d: TableDesign, isNew: boolean): string[] {
   const pks = d.constraints.filter((c) => !c.dropped && c.kind === 'p')
   if (pks.length > 1) errors.push('A table can have only one primary key.')
   for (const c of d.constraints) {
-    if (c.dropped || c.originalName) continue
+    if (c.dropped || c.originalName || c.definition) continue
     if (c.kind === 'c') {
       if (!c.check.trim()) errors.push(`${label(c)} needs a CHECK expression.`)
       continue
@@ -338,7 +346,7 @@ function validate(d: TableDesign, isNew: boolean): string[] {
     }
   }
   for (const i of d.indexes) {
-    if (i.dropped || i.originalName) continue
+    if (i.dropped || i.originalName || i.definition) continue
     const name = i.name ? `Index "${i.name}"` : 'A new index'
     if (i.columns.length === 0) errors.push(`${name} needs at least one column.`)
     if (i.columns.some((k) => !liveKeys.has(k))) errors.push(`${name} uses a column that is being dropped.`)
@@ -490,6 +498,7 @@ export function planDesign(original: TableDesign | null, draftIn: TableDesign): 
     const col = quoteIdent(c.name)
     const typeChanged = c.type.trim() !== o.type
     const def = c.defaultExpr.trim()
+    if (o.identity && !c.identity) statements.push({ sql: alter(`ALTER COLUMN ${col} DROP IDENTITY`), op: 'alter-identity' })
     if (typeChanged) {
       // the old default may not cast to the new type: take it off around the change
       if (o.defaultExpr) statements.push({ sql: alter(`ALTER COLUMN ${col} DROP DEFAULT`), op: 'drop-default' })
@@ -509,6 +518,15 @@ export function planDesign(original: TableDesign | null, draftIn: TableDesign): 
       warnings.push(`NOT NULL on "${c.name}" reads the whole table${many} to check it, blocking writes meanwhile.`)
     } else if (!o.nullable && c.nullable) {
       statements.push({ sql: alter(`ALTER COLUMN ${col} DROP NOT NULL`), op: 'drop-not-null' })
+    }
+    if (c.identity && c.identity !== o.identity) {
+      const kind = c.identity === 'a' ? 'ALWAYS' : 'BY DEFAULT'
+      statements.push({
+        sql: alter(`ALTER COLUMN ${col} ${o.identity ? `SET GENERATED ${kind}` : `ADD GENERATED ${kind} AS IDENTITY`}`),
+        op: 'alter-identity'
+      })
+      if (!o.identity && hasRows)
+        warnings.push(`"${c.name}" becomes an identity column that starts counting at 1: set its sequence past the existing values.`)
     }
   }
 
@@ -561,6 +579,7 @@ export function planDesign(original: TableDesign | null, draftIn: TableDesign): 
 }
 
 function createIndex(i: DesignIndex, table: string, colName: (key: string) => string, concurrently: boolean): PlannedStatement {
+  if (i.definition) return { sql: i.definition, op: 'create-index', indexName: i.name }
   const name = i.name.trim() ? ` ${quoteIdent(i.name.trim())}` : ''
   const method = i.method && i.method !== 'btree' ? ` USING ${i.method}` : ''
   const where = i.where.trim() ? ` WHERE ${i.where.trim()}` : ''
@@ -593,8 +612,8 @@ const DANGEROUS_OPS: Partial<Record<DesignOp, string>> = {
 }
 
 /**
- * The designer's safety decision, from what each statement does (an ALTER
- * TABLE … DROP COLUMN reads as ALTER to the statement classifier).
+ * The designer's safety decision: the editor's, plus a question about changes
+ * that read as a harmless ALTER to the statement classifier.
  */
 export function assessDesign(plan: DesignPlan, ctx: SafetyContext): SafetyVerdict {
   const all = [...plan.statements, ...plan.after]
@@ -603,14 +622,6 @@ export function assessDesign(plan: DesignPlan, ctx: SafetyContext): SafetyVerdic
     ctx
   )
   if (base.action === 'block') return base
-  const dropCol = all.findIndex((s) => s.op === 'drop-column')
-  if (ctx.protection.blockDestructiveDDL && dropCol >= 0) {
-    return {
-      action: 'block',
-      reason: 'Dropping a column is blocked by "Block DROP and TRUNCATE" in Settings → Safety.',
-      statement: { index: dropCol, kind: 'ALTER', text: all[dropCol].sql, reason: 'blocked by settings' }
-    }
-  }
   const flagged = base.action === 'confirm' ? [...base.flagged] : []
   if (ctx.protection.confirmDangerous || ctx.production) {
     all.forEach((s, index) => {

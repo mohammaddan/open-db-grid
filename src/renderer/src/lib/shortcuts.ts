@@ -134,6 +134,14 @@ export const actions: Record<ActionId, { title: string; run: () => void }> = {
       useUiStore.getState().openDesigner({ connectionId, schema: tab?.browseTarget?.schema ?? 'public' })
     }
   },
+  compareSchemas: {
+    title: 'Compare Schemas…',
+    run: () => {
+      const tab = useEditorStore.getState().tabs.find((t) => t.id === activeTabId())
+      const connectionId = tab?.connectionId ?? useExplorerStore.getState().activeConnectionId
+      useUiStore.getState().openDiff({ connectionId, schema: tab?.browseTarget?.schema ?? '' })
+    }
+  },
   settings: {
     title: 'Open Settings',
     run: () => useUiStore.getState().openSettings()
@@ -310,6 +318,7 @@ export function setupShortcuts(): Array<() => void> {
       else if (ui.settingsOpen) ui.closeSettings()
       else if (ui.importDialog) ui.closeImport()
       else if (ui.designDialog) ui.closeDesigner()
+      else if (ui.diffDialog) ui.closeDiff()
     }
   }
   window.addEventListener('keydown', onCapture, true)

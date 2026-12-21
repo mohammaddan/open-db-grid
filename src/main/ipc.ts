@@ -170,6 +170,7 @@ export function registerIpc(services: AppServices): void {
   )
   handle(IPC.designApply, async (req: ApplyDesignRequest) => explorer.applyDesign(req))
   handle(IPC.designCancel, async (applyId: string) => explorer.cancelDesign(applyId))
+  handle(IPC.diffSnapshot, async (connectionId: string, schema: string) => explorer.schemaSnapshot(connectionId, schema))
 
   // -- transactions --------------------------------------------------------
   handle(IPC.txnStatus, async (connectionId: string) => transactions.status(connectionId))

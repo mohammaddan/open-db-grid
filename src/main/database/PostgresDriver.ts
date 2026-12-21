@@ -68,6 +68,8 @@ import { streamExport } from './postgresExport'
 import { cancelRunningQuery } from './postgresCancel'
 import { copyFileIntoTable, type CopyFileInput } from './postgresImport'
 import { loadTableDesign } from './postgresDesign'
+import { loadSchemaSnapshot } from './postgresSnapshot'
+import type { SchemaSnapshot } from '@shared/diff/snapshot'
 import {
   designFingerprint,
   type ApplyDesignRequest,
@@ -1197,6 +1199,19 @@ async tableColumns(schema: string, table: string): Promise<TableColumnMeta[]> {
       throw toQueryErrorInfo(err)
     } finally {
       lease.release()
+    }
+  }
+
+  /** On a connection of its own: the user's open transaction keeps its search_path. */
+  async schemaSnapshot(schema: string): Promise<SchemaSnapshot> {
+    const lease = await this.takePooled()
+    try {
+      await lease.client.query('BEGIN ISOLATION LEVEL REPEATABLE READ READ ONLY')
+      return await loadSchemaSnapshot(lease.client, schema)
+    } catch (err) {
+      throw err instanceof DatabaseError ? err : toQueryErrorInfo(err)
+    } finally {
+      await this.rollbackAndRelease(lease)
     }
   }
 

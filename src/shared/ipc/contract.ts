@@ -16,6 +16,7 @@ import type {
   TableSearchResult
 } from '../models/explorer'
 import type { TransactionStatus, BeginTransactionResult } from '../models/transactions'
+import type { SchemaSnapshot } from '../diff/snapshot'
 import type { ApplyDesignRequest, ApplyDesignResult, LoadedTableDesign } from '../design/tableDesign'
 import type { HistoryEntry, SavedQuery } from '../models/history'
 
@@ -107,6 +108,10 @@ export interface RendererApi {
     structure: (connectionId: string, target: BrowseTarget) => Promise<TableStructureInfo>
     searchTables: (connectionId: string, query: string) => Promise<TableSearchResult[]>
     foreignKeys: (connectionId: string, tableOids: number[]) => Promise<RelationForeignKey[]>
+  }
+  diff: {
+    /** everything the schema diff compares, as committed */
+    snapshot: (connectionId: string, schema: string) => Promise<SchemaSnapshot>
   }
   design: {
     /** null when the table does not exist */

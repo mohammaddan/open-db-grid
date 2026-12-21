@@ -1,7 +1,8 @@
 // A robust-enough PostgreSQL statement splitter.
 // Handles: single quotes ('..' with '' and backslash escapes), E-strings,
 // double-quoted identifiers, dollar-quoted literals ($$..$$, $tag$..$tag$),
-// line comments (--), and nested block comments (/* /* */ */).
+// line comments (--), nested block comments (/* /* */ */), and SQL-standard
+// function bodies (BEGIN ATOMIC …; …; END), whose semicolons do not split.
 
 export interface SplitStatement {
   /** statement text without the trailing semicolon, trimmed */
@@ -24,11 +25,16 @@ const enum St {
   DollarTag = 5
 }
 
+const WORD_START = /[A-Za-z_]/
+const WORD_PART = /[A-Za-z0-9_]/
+
 export function splitSqlStatements(input: string): SplitStatement[] {
   const statements: SplitStatement[] = []
   let state = St.Normal
   let depth = 0
   let dollarTag = ''
+  // inside BEGIN ATOMIC: 1 + open CASE expressions (they end with END too)
+  let atomic = 0
   let stmtStart = 0
   let stmtIndex = 0
 
@@ -78,8 +84,19 @@ export function splitSqlStatements(input: string): SplitStatement[] {
             i++
           }
         } else if (ch === ';') {
-          flush(i, ';')
+          if (atomic === 0) flush(i, ';')
           i++
+        } else if (WORD_START.test(ch)) {
+          let j = i + 1
+          while (j < input.length && WORD_PART.test(input[j])) j++
+          const word = input.slice(i, j).toUpperCase()
+          if (atomic > 0) {
+            if (word === 'CASE') atomic++
+            else if (word === 'END') atomic--
+          } else if (word === 'BEGIN' && /^\s+ATOMIC\b/i.test(input.slice(j, j + 80))) {
+            atomic = 1
+          }
+          i = j
         } else {
           i++
         }
@@ -135,8 +152,13 @@ export function splitSqlStatements(input: string): SplitStatement[] {
       case St.DollarTag: {
         if (ch === '$') {
           if (dollarTag.length === 0) {
-            state = St.Normal
-            i++
+            // a lone $ ($1 in a $$ body) does not close it
+            if (next === '$') {
+              state = St.Normal
+              i += 2
+            } else {
+              i++
+            }
           } else {
             const maybeEnd = input.slice(i, i + dollarTag.length + 2)
             if (maybeEnd === `$${dollarTag}$`) {

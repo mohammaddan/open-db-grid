@@ -82,6 +82,9 @@ const api: RendererApi = {
     foreignKeys: (connectionId: string, tableOids: number[]) =>
       call(IPC.explorerForeignKeys, connectionId, tableOids)
   },
+  diff: {
+    snapshot: (connectionId: string, schema: string) => call(IPC.diffSnapshot, connectionId, schema)
+  },
   design: {
     load: (connectionId: string, target: BrowseTarget) => call(IPC.designLoad, connectionId, target),
     apply: (req: ApplyDesignRequest) => call(IPC.designApply, req),

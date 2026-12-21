@@ -38,6 +38,7 @@ export const IPC = {
   designLoad: 'design:load',
   designApply: 'design:apply',
   designCancel: 'design:cancel',
+  diffSnapshot: 'diff:snapshot',
   // transactions -----------------------------------------------------------
   txnStatus: 'txn:status',
   txnBegin: 'txn:begin',

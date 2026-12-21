@@ -434,6 +434,15 @@ function ExplorerNodeRow(props: {
             }
           ]
         : []),
+      // reading is all it does: offered on read-only connections too
+      ...(node.kind === 'schema'
+        ? [
+            {
+              label: 'Compare with…',
+              action: () => useUiStore.getState().openDiff({ connectionId: connId, schema: node.name })
+            }
+          ]
+        : []),
       {
         label: 'Refresh',
         separatorBefore: browseable,

@@ -39,6 +39,24 @@ describe('assessStatements', () => {
     if (v.action === 'block') expect(v.statement.index).toBe(1)
   })
 
+  it('treats dropping a column as destructive, and other ALTER … DROPs not', () => {
+    const block = ctx({ protection: { confirmDangerous: true, blockDestructiveDDL: true } })
+    for (const sql of [
+      'ALTER TABLE "t" DROP COLUMN "b"',
+      'alter table if exists only s."t" drop b',
+      'ALTER TABLE t ADD c numeric(1,2) DEFAULT f(1, 2), DROP IF EXISTS b'
+    ]) {
+      expect(assessStatements([sql], block).action, sql).toBe('block')
+      expect(assessStatements([sql], ctx()).action, sql).toBe('confirm')
+    }
+    for (const sql of [
+      'ALTER TABLE t DROP CONSTRAINT c',
+      'ALTER TABLE t ALTER COLUMN a DROP DEFAULT, ALTER b DROP NOT NULL',
+      'ALTER TABLE "drop" ADD "drop" int'
+    ])
+      expect(assessStatements([sql], block).action, sql).toBe('run')
+  })
+
   it('honours blockDestructiveDDL', () => {
     const block = ctx({ protection: { confirmDangerous: true, blockDestructiveDDL: true } })
     expect(assessStatements(['select 1', 'DROP TABLE a'], block).action).toBe('block')

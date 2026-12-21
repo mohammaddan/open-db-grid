@@ -13,6 +13,7 @@ import type {
 import type { ExecuteResult, RelationForeignKey } from '@shared/models/result'
 import type { ExploreSource } from '@shared/models/explorer'
 import { ConnectionService } from './ConnectionService'
+import type { SchemaSnapshot } from '@shared/diff/snapshot'
 import type { ApplyDesignRequest, ApplyDesignResult, LoadedTableDesign } from '@shared/design/tableDesign'
 
 export class ExplorerService {
@@ -68,6 +69,11 @@ export class ExplorerService {
     const connectionId = this.applying.get(applyId)
     if (!connectionId || !this.connections.isOpen(connectionId)) return
     await this.connections.getSession(connectionId).cancelTableDesign(applyId)
+  }
+
+  async schemaSnapshot(connectionId: string, schema: string): Promise<SchemaSnapshot> {
+    const session = await this.connections.ensureSession(connectionId)
+    return session.schemaSnapshot(schema)
   }
 
   async foreignKeys(connectionId: string, tableOids: number[]): Promise<RelationForeignKey[]> {

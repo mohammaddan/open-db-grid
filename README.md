@@ -232,6 +232,17 @@ with rows, new indexes can be built `CONCURRENTLY` and new foreign keys checked 
 commit, so writes are blocked only briefly. Inside an open transaction the change joins it.
 Drops and type changes follow Settings → Safety; read-only connections cannot change tables.
 
+**Schema diff**: right-click a schema → **Compare with…**, or *Compare Schemas…* in the palette.
+Pick a target (the schema to change) and a source (what it should look like), on one connection or
+two, and see every table, view, materialized view, function, sequence and enum type that differs,
+side by side as SQL. The migration script makes the target match: one transaction in dependency
+order, with views, triggers and foreign keys taken off a changing column and put back. What only the
+target has is left alone, its drops listed as comments, unless you tick *Drop what only the target
+has*. Nothing runs from the dialog: the script opens in an editor tab on the target connection,
+where the usual safety checks apply (dropping a column now counts as destructive there too, as
+in the designer). Differences PostgreSQL cannot change in place (a removed enum
+value, a new generated expression) are listed for you to do by hand.
+
 **Settings** (`Ctrl+,`, the gear in the toolbar, or the command palette): editor font and tab
 size, rows per page and the "load more" row limit, SQL formatting with a live preview, safety
 confirmations, keyboard shortcuts, theme and updates. Changes apply immediately.
@@ -246,10 +257,10 @@ Hints in the toolbar, tooltips and command palette always show the keys in effec
 ## 9. Running the tests
 
 ```bash
-npm run test:unit                    # 199 unit tests (no external deps)
+npm run test:unit                    # 212 unit tests (no external deps)
 
 npm run db:up                        # dockerized PostgreSQL 16 on 127.0.0.1:54329
-npm run test:integration             # 108 tests against the real server
+npm run test:integration             # 119 tests against the real server
 npm run db:down
 
 npm test                             # everything (integration auto-skips if no DB,
@@ -286,7 +297,7 @@ lists every action with its current keys.
 | Refresh explorer | `Ctrl+Shift+R` |
 | Query history | `Ctrl+Shift+H` |
 | Begin / Commit / Rollback | toolbar + palette |
-| Edit table / New table | palette + explorer menu |
+| Edit table / New table / Compare schemas | palette + explorer menu |
 | Settings | `Ctrl+,` |
 
 ## 11. Known limitations
@@ -310,6 +321,9 @@ lists every action with its current keys.
 - The table designer covers columns, keys, checks and indexes; partitions, triggers, policies,
   storage options and column order are not edited there (column order cannot change in
   PostgreSQL without recreating the table).
+- The schema diff matches by name, so a renamed table or column shows as one removed and one added.
+  It does not compare partitions, row security policies, domains, composite types, aggregates,
+  foreign tables, privileges or owners, and needs PostgreSQL 10 or later.
 - Linux builds only (AppImage, .deb); macOS and Windows packages are not published yet.
 - Single-window workspace (no detachable result panes).
 
@@ -317,9 +331,8 @@ lists every action with its current keys.
 
 1. **MySQL driver** (+ SQLite for local files) — the registry and shared SQL utilities already
    parameterize by dialect.
-2. **Schema diff** view (compare two schemas or databases, generate the migration).
-3. **Connection color/tag-driven chrome** — e.g. auto-tint the whole window frame for
+2. **Connection color/tag-driven chrome** — e.g. auto-tint the whole window frame for
    production-tagged connections.
-4. **Multi-statement "Run as one transaction" toggle** and savepoints per script block.
-5. **macOS and Windows packages** (signed), using the same auto-update pipeline.
-6. **Keyset paging** for deep pages of huge tables.
+3. **Multi-statement "Run as one transaction" toggle** and savepoints per script block.
+4. **macOS and Windows packages** (signed), using the same auto-update pipeline.
+5. **Keyset paging** for deep pages of huge tables.

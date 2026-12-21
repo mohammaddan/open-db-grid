@@ -5,7 +5,7 @@
 // This is ergonomics, not the security boundary: read-only connections are
 // enforced by the engine (default_transaction_read_only). See classifier.ts.
 
-import { classifyStatement, type ClassifiedStatement, type StatementKind } from './classifier'
+import { classifyStatement, sqlTokens, type ClassifiedStatement, type StatementKind } from './classifier'
 import type { ProtectionSettings } from '@shared/models/settings'
 
 export interface SafetyContext {
@@ -42,6 +42,29 @@ function effectiveClassification(text: string): ClassifiedStatement {
   return classifyStatement(c.rest.slice(m.index))
 }
 
+/**
+ * ALTER TABLE … DROP [COLUMN] x loses data like a DROP does. ALTER COLUMN x
+ * DROP DEFAULT and DROP CONSTRAINT do not: only a DROP that starts an action counts.
+ */
+export function dropsColumn(text: string): boolean {
+  const t = sqlTokens(text).filter((x) => x !== '--' && x !== '/*').map((x) => x.toUpperCase())
+  if (t[0] !== 'ALTER' || !(t[1] === 'TABLE' || (t[1] === 'FOREIGN' && t[2] === 'TABLE'))) return false
+  let i = t[1] === 'TABLE' ? 2 : 3
+  if (t[i] === 'IF' && t[i + 1] === 'EXISTS') i += 2
+  if (t[i] === 'ONLY') i++
+  i++
+  while (t[i] === '.') i += 2
+  if (t[i] === '*') i++
+  let depth = 0
+  for (let start = true; i < t.length; i++) {
+    if (start && t[i] === 'DROP' && t[i + 1] !== 'CONSTRAINT') return true
+    if (t[i] === '(') depth++
+    else if (t[i] === ')') depth--
+    start = depth === 0 && t[i] === ','
+  }
+  return false
+}
+
 export function assessStatements(texts: string[], ctx: SafetyContext): SafetyVerdict {
   const flagged: FlaggedStatement[] = []
   for (let index = 0; index < texts.length; index++) {
@@ -64,7 +87,18 @@ export function assessStatements(texts: string[], ctx: SafetyContext): SafetyVer
       }
     }
 
-    if (ctx.protection.confirmDangerous && c.isDangerous) {
+    const dropColumn = c.kind === 'ALTER' && dropsColumn(text)
+    if (ctx.protection.blockDestructiveDDL && dropColumn) {
+      return {
+        action: 'block',
+        reason: 'Dropping a column is blocked by "Block DROP and TRUNCATE" in Settings → Safety.',
+        statement: at('blocked by settings')
+      }
+    }
+
+    if (ctx.protection.confirmDangerous && dropColumn) {
+      flagged.push(at('drops a column and its data'))
+    } else if (ctx.protection.confirmDangerous && c.isDangerous) {
       flagged.push(
         at(c.isBareDml ? `${c.kind} without a WHERE clause affects every row` : `${c.kind} cannot be undone`)
       )

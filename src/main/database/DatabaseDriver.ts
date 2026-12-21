@@ -90,6 +90,8 @@ export interface DriverSession {
     req: import('@shared/design/tableDesign').ApplyDesignRequest
   ): Promise<import('@shared/design/tableDesign').ApplyDesignResult>
   cancelTableDesign(applyId: string): Promise<void>
+  /** Schema diff: everything it compares in one schema, as committed. */
+  schemaSnapshot(schema: string): Promise<import('@shared/diff/snapshot').SchemaSnapshot>
 
   /** Runs EXPLAIN (optionally ANALYZE) and returns the plan text lines. */
   explain(sql: string, analyze: boolean): Promise<ExplainResult>

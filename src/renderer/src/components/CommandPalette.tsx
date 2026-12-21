@@ -22,6 +22,7 @@ import {
   Upload,
   GitFork,
   Pencil,
+  GitCompare,
   TableProperties
 } from 'lucide-react'
 import { useSettingsStore } from '@renderer/state/settings'
@@ -47,6 +48,7 @@ const PALETTE_ACTIONS: ActionId[] = [
   'importData',
   'editTable',
   'newTable',
+  'compareSchemas',
   'openPlan',
   'settings'
 ]
@@ -70,6 +72,7 @@ const ACTION_ICONS: Record<string, ReactNode> = {
   importData: <Upload size={14} />,
   editTable: <Pencil size={14} />,
   newTable: <TableProperties size={14} />,
+  compareSchemas: <GitCompare size={14} />,
   openPlan: <GitFork size={14} />,
   palette: <Terminal size={14} />,
   searchConnections: <Search size={14} />

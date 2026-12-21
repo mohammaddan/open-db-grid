@@ -5872,3 +5872,224 @@ button.status-item.update-notice:hover {
 .designer-dialog .spacer {
   flex: 1;
 }
+
+/* Schema diff */
+.diff-dialog {
+  width: min(1240px, calc(100vw - 32px));
+  height: min(820px, calc(100vh - 48px));
+}
+.diff-sides {
+  display: flex;
+  align-items: flex-end;
+  gap: 10px;
+  padding: 12px 18px;
+  border-bottom: 1px solid var(--border);
+}
+.diff-side {
+  flex: 1;
+  min-width: 0;
+}
+.diff-side-title {
+  font-size: 12px;
+  font-weight: 600;
+  margin-bottom: 5px;
+}
+.diff-side-title span {
+  font-weight: 400;
+  color: var(--fg-dim);
+  margin-left: 4px;
+}
+.diff-side-title .diff-prod {
+  color: var(--danger);
+  font-weight: 600;
+}
+.diff-side-fields {
+  display: flex;
+  gap: 6px;
+}
+.diff-side-fields select {
+  flex: 1;
+  min-width: 0;
+}
+.diff-side-error {
+  margin-top: 4px;
+  font-size: 11.5px;
+  color: var(--danger);
+}
+.diff-sides > .btn {
+  height: 26px;
+  flex-shrink: 0;
+}
+.diff-pad {
+  padding: 12px 18px 0;
+}
+.diff-blank {
+  flex: 1;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+  padding: 24px;
+  font-size: 12.5px;
+  color: var(--fg-muted);
+}
+.diff-tabs {
+  padding: 4px 18px 0;
+}
+.diff-main {
+  flex: 1;
+  min-height: 0;
+  display: flex;
+}
+.diff-list {
+  width: 290px;
+  flex-shrink: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 10px 8px 0 18px;
+  border-right: 1px solid var(--border);
+}
+.diff-filters {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px;
+}
+.diff-chip {
+  font-family: inherit;
+}
+.diff-items {
+  flex: 1;
+  min-height: 0;
+  overflow: auto;
+  padding-bottom: 10px;
+}
+.diff-kind {
+  font-size: 11px;
+  font-weight: 600;
+  color: var(--fg-dim);
+  padding: 8px 6px 3px;
+}
+.diff-item {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  width: 100%;
+  padding: 3px 6px;
+  border: none;
+  border-radius: 4px;
+  background: transparent;
+  color: var(--fg);
+  font-size: 12.5px;
+  text-align: left;
+  cursor: pointer;
+}
+.diff-item:hover,
+.diff-item.active {
+  background: var(--active-bg);
+}
+.diff-name {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  line-height: 18px;
+}
+.diff-mark {
+  width: 12px;
+  text-align: center;
+  font-family: var(--font-mono);
+  font-weight: 700;
+  color: var(--fg-dim);
+}
+.diff-item.changed .diff-mark {
+  color: var(--warning);
+}
+.diff-item.added .diff-mark {
+  color: var(--success);
+}
+.diff-item.removed .diff-mark {
+  color: var(--danger);
+}
+.diff-none {
+  padding: 10px 6px;
+  font-size: 12px;
+  color: var(--fg-dim);
+}
+.diff-view {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+}
+.diff-view-head {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  font-size: 11.5px;
+  color: var(--fg-muted);
+  border-bottom: 1px solid var(--border);
+}
+.diff-view-head span {
+  padding: 6px 10px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.diff-rows {
+  flex: 1;
+  min-height: 0;
+  overflow: auto;
+}
+.diff-row {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+}
+.diff-row code {
+  min-height: 18px;
+  padding: 0 10px;
+  font-family: var(--font-mono);
+  font-size: 12px;
+  line-height: 18px;
+  color: var(--fg);
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  user-select: text;
+}
+.diff-row code + code {
+  border-left: 1px solid var(--border);
+}
+.diff-row.changed code:first-child,
+.diff-row.left code:first-child {
+  background: color-mix(in srgb, var(--danger) 13%, transparent);
+}
+.diff-row.changed code:last-child,
+.diff-row.right code:last-child {
+  background: color-mix(in srgb, var(--success) 13%, transparent);
+}
+.diff-row code.blank {
+  background: var(--panel-bg-alt);
+}
+.diff-script {
+  margin: 0;
+  padding: 10px 12px;
+  border: 1px solid var(--border);
+  border-radius: 5px;
+  background: var(--panel-bg-alt);
+  color: var(--fg);
+  font-family: var(--font-mono);
+  font-size: 12px;
+  line-height: 18px;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  user-select: text;
+}
+.diff-dialog .import-banner {
+  flex-shrink: 0;
+}
+.diff-notes {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  flex-shrink: 0;
+  max-height: 190px;
+  overflow: auto;
+}
