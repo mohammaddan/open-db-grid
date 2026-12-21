@@ -126,6 +126,25 @@ describe.skipIf(!available)('connections are given back to the server', () => {
     await settles(0)
   })
 
+  it('gives the connection back after a script run as one transaction fails, is stopped or commits', async () => {
+    const s = await open()
+    try {
+      for (let i = 0; i < POOL + 1; i++) {
+        await expect(s.executeScriptTransaction(['SELECT 1', 'SELECT 1/0'], {})).rejects.toBeTruthy()
+        const stopped = s.executeScriptTransaction(['DO $$ BEGIN PERFORM pg_sleep(5); END $$'], { sessionKey: `stop-${i}` }).catch((e) => e)
+        await running('pg_sleep(5)')
+        await s.cancel(`stop-${i}`)
+        await stopped
+        await s.executeScriptTransaction(['SELECT 1', 'SELECT 2'], {})
+      }
+      expect((await s.txnStatus()).state).toBe('none')
+      expect((await s.execute('SELECT 1 AS one')).page?.rows).toHaveLength(1)
+    } finally {
+      await Promise.race([s.dispose(), sleep(2000)])
+    }
+    await settles(0)
+  })
+
   it('disconnecting stops running queries instead of leaving them connected', async () => {
     const s = await open()
     const q = s.execute('DO $$ BEGIN PERFORM pg_sleep(20); END $$').catch((e) => e)

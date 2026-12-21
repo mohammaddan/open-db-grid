@@ -218,6 +218,13 @@ export function SettingsDialog(): JSX.Element | null {
                   hint="Edit cells, add and delete rows in results that map to one table with a primary key. Turn off to make every result read-only."
                   onChange={(allowResultEditing) => void patch({ editor: { allowResultEditing } })}
                 />
+                <Toggle
+                  id="set-onetxn"
+                  checked={settings.editor.oneTransaction}
+                  label="Run scripts as one transaction"
+                  hint="Run All commits every statement together, or nothing if one fails. Locks are held until the script ends. Each tab can change it with the One transaction button; scripts with their own BEGIN and COMMIT run as written."
+                  onChange={(oneTransaction) => void patch({ editor: { oneTransaction } })}
+                />
               </section>
             )}
 

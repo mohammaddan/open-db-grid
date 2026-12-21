@@ -14,6 +14,7 @@ import type {
 } from '@shared/models/result'
 import type { SafeEditPlan, RowChanges, SaveEditsResult } from '@shared/models/explorer'
 import { splitSqlStatements } from '@shared/sql/splitter'
+import { managesOwnTransaction } from '@shared/sql/scriptTransaction'
 import { classifyStatement } from '@shared/sql/classifier'
 import { isReadOnlyBlocked } from '@shared/sql/classifier'
 import { ConnectionService } from './ConnectionService'
@@ -53,6 +54,18 @@ export class QueryService {
       : splitSqlStatements(req.sql)
     if (statements.length === 0) {
       return { kind: 'UTILITY', sql: req.sql, durationMs: 0, message: 'Nothing to execute.' }
+    }
+    // one transaction: unless the script begins or ends transactions itself
+    if (req.transaction && !managesOwnTransaction(statements.map((s) => s.text))) {
+      return session.executeScriptTransaction(
+        statements.map((s) => s.text),
+        {
+          pageSize: req.pageSize,
+          sessionKey: req.sessionKey,
+          blocks: req.blocks,
+          record: (sql, result, error) => this.record(req.connectionId, sql, result, error)
+        }
+      )
     }
     let lastResult: ExecuteResult | undefined
     // the grid shows the last statement that returned rows — a trailing

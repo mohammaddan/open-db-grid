@@ -50,6 +50,21 @@ export interface ExecuteRequest {
    * would swallow the joining semicolon).
    */
   statements?: string[]
+  /** scripts: run all statements as one transaction (a savepoint inside an open one) */
+  transaction?: boolean
+  /** with `transaction`: indexes of the statements that start a block (see blockStarts) */
+  blocks?: number[]
+}
+
+/** what a script run as one transaction left behind */
+export interface ScriptTransactionOutcome {
+  /** own: BEGIN … COMMIT; savepoint: inside the user's open transaction */
+  scope: 'own' | 'savepoint'
+  /** partial: a block failed and was undone; the ones before it are kept, not committed */
+  state: 'committed' | 'rolled-back' | 'partial'
+  blocks?: number
+  /** blocks that finished before the failure */
+  blocksDone?: number
 }
 
 export interface ExplainRequest {
@@ -98,6 +113,8 @@ export interface ExecuteResult {
   /** returned by script execution: results of each statement */
   statements?: ScriptStatementResult
   warning?: string
+  /** scripts run as one transaction */
+  transaction?: ScriptTransactionOutcome
   /** EXPLAIN from the Explain actions: the JSON plan behind the text rows */
   planJson?: string
   /** table browse only: outgoing foreign keys of the browsed table */
@@ -138,6 +155,8 @@ export interface QueryErrorInfo {
   code?: string
   /** scripts: 0-based index of the statement that failed */
   statementIndex?: number
+  /** scripts run as one transaction: what happened to the rest */
+  transaction?: ScriptTransactionOutcome
 }
 
 // ---------------------------------------------------------------------------

@@ -22,6 +22,7 @@ import {
   Upload,
   GitFork,
   Pencil,
+  Layers,
   GitCompare,
   TableProperties
 } from 'lucide-react'
@@ -46,6 +47,7 @@ const PALETTE_ACTIONS: ActionId[] = [
   'palette',
   'searchConnections',
   'importData',
+  'toggleOneTransaction',
   'editTable',
   'newTable',
   'compareSchemas',
@@ -70,6 +72,7 @@ const ACTION_ICONS: Record<string, ReactNode> = {
   closeTab: <X size={14} />,
   settings: <Settings size={14} />,
   importData: <Upload size={14} />,
+  toggleOneTransaction: <Layers size={14} />,
   editTable: <Pencil size={14} />,
   newTable: <TableProperties size={14} />,
   compareSchemas: <GitCompare size={14} />,

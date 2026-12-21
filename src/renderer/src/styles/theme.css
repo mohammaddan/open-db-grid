@@ -6093,3 +6093,42 @@ button.status-item.update-notice:hover {
   max-height: 190px;
   overflow: auto;
 }
+
+/* Run All as one transaction */
+.btn.txn-toggle.on {
+  color: var(--accent);
+  border-color: var(--active-border);
+  background: var(--active-bg);
+}
+.btn.txn-toggle.on.idle {
+  opacity: 0.6;
+  border-style: dashed;
+}
+.result-meta.txn-outcome {
+  color: var(--success);
+}
+.result-error-txn {
+  margin-top: 4px;
+  font-family: var(--font-ui, inherit);
+  color: var(--fg-muted);
+}
+.result-error-txn.partial {
+  color: var(--warning);
+}
+.toolbar .btn {
+  white-space: nowrap;
+  flex-shrink: 0;
+}
+.toolbar .txn-chip {
+  white-space: nowrap;
+  flex-shrink: 0;
+}
+.toolbar .toolbar-select {
+  min-width: 110px;
+}
+/* narrow windows: the less-used toolbar buttons keep only their icon (their titles say what they do) */
+@media (max-width: 1380px) {
+  .toolbar .btn .btn-label {
+    display: none;
+  }
+}

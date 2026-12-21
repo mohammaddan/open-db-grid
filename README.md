@@ -243,6 +243,16 @@ where the usual safety checks apply (dropping a column now counts as destructive
 in the designer). Differences PostgreSQL cannot change in place (a removed enum
 value, a new generated expression) are listed for you to do by hand.
 
+**One transaction**: the **One txn** button next to Run All (per tab; the default is in
+Settings → Editor, or toggle it from the palette) runs a script (or a selection of several statements) as one transaction: every
+statement is committed together, or nothing if one fails, and the error names the statement.
+Inside your open transaction it runs under a savepoint, so a failure undoes only the script.
+Put a `-- @block` line before a statement to start a block: a failed block is undone on its own,
+the run stops there, and the blocks before it wait in an open transaction for you to commit or
+roll back from the toolbar. Statements PostgreSQL refuses in a transaction (`CREATE INDEX
+CONCURRENTLY`, `VACUUM`, `CREATE DATABASE`, …) are named before anything runs, and a script with
+its own `BEGIN`/`COMMIT` runs as written. Locks are held until the script ends.
+
 **Settings** (`Ctrl+,`, the gear in the toolbar, or the command palette): editor font and tab
 size, rows per page and the "load more" row limit, SQL formatting with a live preview, safety
 confirmations, keyboard shortcuts, theme and updates. Changes apply immediately.
@@ -257,10 +267,10 @@ Hints in the toolbar, tooltips and command palette always show the keys in effec
 ## 9. Running the tests
 
 ```bash
-npm run test:unit                    # 212 unit tests (no external deps)
+npm run test:unit                    # 219 unit tests (no external deps)
 
 npm run db:up                        # dockerized PostgreSQL 16 on 127.0.0.1:54329
-npm run test:integration             # 119 tests against the real server
+npm run test:integration             # 134 tests against the real server
 npm run db:down
 
 npm test                             # everything (integration auto-skips if no DB,
@@ -333,6 +343,5 @@ lists every action with its current keys.
    parameterize by dialect.
 2. **Connection color/tag-driven chrome** — e.g. auto-tint the whole window frame for
    production-tagged connections.
-3. **Multi-statement "Run as one transaction" toggle** and savepoints per script block.
-4. **macOS and Windows packages** (signed), using the same auto-update pipeline.
-5. **Keyset paging** for deep pages of huge tables.
+3. **macOS and Windows packages** (signed), using the same auto-update pipeline.
+4. **Keyset paging** for deep pages of huge tables.

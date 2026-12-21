@@ -2,7 +2,7 @@
 // palette) and the key listener. Which keys run what comes from Settings
 // (defaults plus the user's changes), see @shared/keys/shortcuts.
 
-import { useEditorStore, editorHandles } from '@renderer/state/editor'
+import { useEditorStore, editorHandles, runsAsOneTransaction } from '@renderer/state/editor'
 import { useUiStore } from '@renderer/state/ui'
 import { useExplorerStore } from '@renderer/state/explorer'
 import { useSettingsStore } from '@renderer/state/settings'
@@ -96,6 +96,19 @@ export const actions: Record<ActionId, { title: string; run: () => void }> = {
             .pushToast('error', `No plan on the clipboard. Copy EXPLAIN output (text or JSON) first. ${error}`)
         }
       })
+    }
+  },
+  toggleOneTransaction: {
+    title: 'Toggle One Transaction for Run All',
+    run: () => {
+      const tab = useEditorStore.getState().tabs.find((t) => t.id === activeTabId())
+      if (!tab || tab.kind === 'browse') {
+        useUiStore.getState().pushToast('info', 'Open a query tab first.')
+        return
+      }
+      const on = !runsAsOneTransaction(tab)
+      useEditorStore.getState().setOneTransaction(tab.id, on)
+      useUiStore.getState().pushToast('info', on ? 'Run All now runs this script as one transaction.' : 'Run All now runs statements one by one.')
     }
   },
   importData: {

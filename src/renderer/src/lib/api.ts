@@ -1,7 +1,7 @@
 // Renderer-side convenience over window.api: normalizes main-process
 // DatabaseError payloads into a display-friendly QueryErrorInfo.
 
-import type { QueryErrorInfo } from '@shared/models/result'
+import type { QueryErrorInfo, ScriptTransactionOutcome } from '@shared/models/result'
 
 export interface ApiErrorShape {
   message: string
@@ -12,6 +12,7 @@ export interface ApiErrorShape {
   context?: string
   code?: string
   statementIndex?: number
+  transaction?: ScriptTransactionOutcome
 }
 
 /** Extracts structured error information thrown over the IPC boundary. */
@@ -27,7 +28,8 @@ export function extractApiError(err: unknown): QueryErrorInfo {
         position: e.position,
         context: e.context,
         code: e.code,
-        statementIndex: e.statementIndex
+        statementIndex: e.statementIndex,
+        transaction: e.transaction
       }
     }
   }

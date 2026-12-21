@@ -203,6 +203,8 @@ export interface EditorSettings {
   tabSize: number
   /** when false, results are read-only for ALL connections */
   allowResultEditing: boolean
+  /** Run All wraps a script in one transaction (each tab can change it) */
+  oneTransaction: boolean
 }
 
 export interface UpdateSettings {
@@ -236,7 +238,7 @@ export const DEFAULT_SETTINGS: AppSettings = {
   formatting: { indent: '    ', keywordCase: 'upper', linesBetweenQueries: 2 },
   protection: { confirmDangerous: true, blockDestructiveDDL: false },
   results: { pageSize: 500, maxLoadedRows: 500_000, fetchMoreThreshold: 200 },
-  editor: { fontSize: 13, tabSize: 4, allowResultEditing: true },
+  editor: { fontSize: 13, tabSize: 4, allowResultEditing: true, oneTransaction: false },
   updates: { autoCheck: true },
   shortcuts: {},
   layout: { sidebarWidth: 300, explorerWidth: 280, editorResultSplit: 55 }
@@ -318,7 +320,8 @@ export function normalizeSettings(raw: unknown): AppSettings {
     editor: {
       fontSize: int(ed.fontSize, d.editor.fontSize, SETTINGS_LIMITS.fontSize),
       tabSize: int(ed.tabSize, d.editor.tabSize, SETTINGS_LIMITS.tabSize),
-      allowResultEditing: bool(ed.allowResultEditing, d.editor.allowResultEditing)
+      allowResultEditing: bool(ed.allowResultEditing, d.editor.allowResultEditing),
+      oneTransaction: bool(ed.oneTransaction, d.editor.oneTransaction)
     },
     updates: {
       autoCheck: bool(upd.autoCheck, d.updates.autoCheck)

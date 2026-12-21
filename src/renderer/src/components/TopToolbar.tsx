@@ -1,7 +1,11 @@
-import { Database, Play, Square, Wand2, ListPlus, Save as SaveIcon, GitBranch, Check, X, Settings } from 'lucide-react'
+import { useMemo } from 'react'
+import { Database, HelpCircle, Layers, Play, Square, Wand2, ListPlus, Save as SaveIcon, GitBranch, Check, X, Settings } from 'lucide-react'
 import { useEditorStore, currentDatabaseOf } from '@renderer/state/editor'
 import { useUiStore } from '@renderer/state/ui'
 import { useConnectionsStore } from '@renderer/state/connections'
+import { useSettingsStore } from '@renderer/state/settings'
+import { splitSqlStatements } from '@shared/sql/splitter'
+import { managesOwnTransaction } from '@shared/sql/scriptTransaction'
 import { formatActiveEditor, actions, useShortcutKeys } from '@renderer/lib/shortcuts'
 
 export function TopToolbar(): JSX.Element {
@@ -19,6 +23,15 @@ export function TopToolbar(): JSX.Element {
   const isRunning = Boolean(activeTab?.running)
   const isBrowse = activeTab?.kind === 'browse'
   const isTxnOpen = tabConnId ? txnState[tabConnId] === 'open' : false
+
+  const defaultOneTxn = useSettingsStore((s) => s.settings.editor.oneTransaction)
+  const oneTxn = activeTab?.oneTransaction ?? defaultOneTxn
+  const tabSql = activeTab?.kind === 'browse' ? '' : (activeTab?.sql ?? '')
+  // the script begins or commits itself: the toggle does not apply
+  const ownTxn = useMemo(
+    () => oneTxn && managesOwnTransaction(splitSqlStatements(tabSql).map((s) => s.text)),
+    [oneTxn, tabSql]
+  )
 
   const runExecute = () => void actions.execute.run()
   const runAll = () => void actions.executeAll.run()
@@ -54,14 +67,14 @@ export function TopToolbar(): JSX.Element {
         title={keys.title('New Query', 'newQuery')}
         onClick={() => useEditorStore.getState().newQueryTab(tabConnId, '')}
       >
-        <ListPlus size={14} /> New Query
+        <ListPlus size={14} /> <span className="btn-label">New Query</span>
       </button>
       <button
         className="btn"
         title={keys.title('New Connection', 'newConnection')}
         onClick={() => openConnectionDialog(null)}
       >
-        <Database size={14} /> New Connection
+        <Database size={14} /> <span className="btn-label">New Connection</span>
       </button>
 
       <div className="sep" />
@@ -93,17 +106,35 @@ export function TopToolbar(): JSX.Element {
         <Play size={13} /> Run All
       </button>
 
+      {!isBrowse && activeTab && (
+        <button
+          className={'btn txn-toggle' + (oneTxn ? ' on' : '') + (oneTxn && ownTxn ? ' idle' : '')}
+          aria-pressed={oneTxn}
+          title={
+            oneTxn && ownTxn
+              ? 'One transaction is on, but this script begins or commits transactions itself, so it runs as written.'
+              : oneTxn
+                ? 'Run All runs this script as one transaction: everything is committed, or nothing if a statement fails. Mark blocks with a "-- @block" line to undo only the failed block. Click to run statements one by one.'
+                : 'Run All runs statements one by one; each is kept even if a later one fails. Click to run the script as one transaction.'
+          }
+          onClick={() => useEditorStore.getState().setOneTransaction(activeTab.id, !oneTxn)}
+          disabled={isRunning}
+        >
+          <Layers size={13} /> One txn
+        </button>
+      )}
+
       <button
         className="btn"
         title={keys.title('EXPLAIN selected statement', 'explain')}
         onClick={() => void actions.explain.run()}
         disabled={!tabConnId || isRunning || isBrowse}
       >
-        <Wand2 size={13} /> Explain
+        <HelpCircle size={13} /> <span className="btn-label">Explain</span>
       </button>
 
       <button className="btn" title={keys.title('Format SQL', 'format')} onClick={runFormat} disabled={isBrowse}>
-        <Wand2 size={13} /> Format
+        <Wand2 size={13} /> <span className="btn-label">Format</span>
       </button>
 
       <div className="sep" />
@@ -165,12 +196,12 @@ export function TopToolbar(): JSX.Element {
           disabled={!tabConnId}
           onClick={() => { if (tabConnId) void useEditorStore.getState().beginTxn(tabConnId) }}
         >
-          <GitBranch size={13} /> Begin Txn
+          <GitBranch size={13} /> <span className="btn-label">Begin Txn</span>
         </button>
       )}
 
       <button className="btn" title="Save query" onClick={saveQuery}>
-        <SaveIcon size={13} /> Save
+        <SaveIcon size={13} /> <span className="btn-label">Save</span>
       </button>
 
       <div className="spacer" />

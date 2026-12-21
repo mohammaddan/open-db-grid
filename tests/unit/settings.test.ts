@@ -20,13 +20,13 @@ describe('normalizeSettings', () => {
   it('clamps numbers and rejects bad values field by field', () => {
     const s = normalizeSettings({
       theme: 'no-such-theme',
-      editor: { fontSize: 200, tabSize: '2', allowResultEditing: 'yes' },
+      editor: { fontSize: 200, tabSize: '2', allowResultEditing: 'yes', oneTransaction: 'on' },
       results: { pageSize: 3, maxLoadedRows: -5 },
       formatting: { indent: '   ', keywordCase: 'shout', linesBetweenQueries: 2.6 },
       protection: { confirmDangerous: false, blockDestructiveDDL: 1 }
     })
     expect(s.theme).toBe(DEFAULT_SETTINGS.theme)
-    expect(s.editor).toEqual({ fontSize: 28, tabSize: 2, allowResultEditing: true })
+    expect(s.editor).toEqual({ fontSize: 28, tabSize: 2, allowResultEditing: true, oneTransaction: false })
     expect(s.results.pageSize).toBe(10)
     expect(s.results.maxLoadedRows).toBe(1000)
     expect(s.formatting).toEqual({ indent: DEFAULT_SETTINGS.formatting.indent, keywordCase: 'upper', linesBetweenQueries: 3 })
@@ -48,7 +48,7 @@ describe('mergeSettings', () => {
   it('changes one field and keeps its siblings', () => {
     const base = normalizeSettings({ editor: { fontSize: 16, tabSize: 2 } })
     const next = mergeSettings(base, { editor: { allowResultEditing: false } })
-    expect(next.editor).toEqual({ fontSize: 16, tabSize: 2, allowResultEditing: false })
+    expect(next.editor).toEqual({ fontSize: 16, tabSize: 2, allowResultEditing: false, oneTransaction: false })
     expect(next.results).toEqual(base.results)
   })
 

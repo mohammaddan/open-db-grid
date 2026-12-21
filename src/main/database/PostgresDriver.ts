@@ -68,6 +68,8 @@ import { streamExport } from './postgresExport'
 import { cancelRunningQuery } from './postgresCancel'
 import { copyFileIntoTable, type CopyFileInput } from './postgresImport'
 import { loadTableDesign } from './postgresDesign'
+import { refusedInTransaction } from '@shared/sql/scriptTransaction'
+import type { ScriptTransactionOutcome } from '@shared/models/result'
 import { loadSchemaSnapshot } from './postgresSnapshot'
 import type { SchemaSnapshot } from '@shared/diff/snapshot'
 import {
@@ -407,6 +409,22 @@ export class PostgresDriverSession implements DriverSession {
     this.inFlight.set(runKey, client)
     try {
       const res = await client.query(sql)
+      return this.inlineResult(res, sql, kind, startedAt)
+    } catch (err) {
+      throw toQueryErrorInfo(err)
+    } finally {
+      this.inFlight.delete(runKey)
+      lease.release()
+    }
+  }
+
+  private inlineResult(
+    res: { rowCount: number | null; command: string; fields: import('pg').FieldDef[]; rows: unknown[] },
+    sql: string,
+    kind: string,
+    startedAt: number
+  ): ExecuteResult {
+    {
       this.browseCounts.clear() // DML/DDL may change table row counts
       const base: ExecuteResult = {
         kind: mapResultKind(kind),
@@ -433,12 +451,189 @@ export class PostgresDriverSession implements DriverSession {
         base.totalRows = res.rows.length
       }
       return base
+    }
+  }
+
+  private serverVersionNum = 0
+
+  async executeScriptTransaction(
+    statements: string[],
+    opts: {
+      pageSize?: number
+      sessionKey?: string
+      blocks?: number[]
+      record?: (sql: string, result?: ExecuteResult, error?: QueryErrorInfo) => Promise<void>
+    }
+  ): Promise<ExecuteResult> {
+    const pageSize = Math.min(opts.pageSize ?? DEFAULT_PAGE_SIZE, MAX_PAGE_SIZE)
+    const startedAt = Date.now()
+    const runKey = opts.sessionKey ?? randomUUID()
+    const blockStarts = new Set(opts.blocks && opts.blocks.length > 1 ? opts.blocks : [])
+    const blocks = blockStarts.size
+
+    for (let i = 0; i < statements.length; i++) {
+      const c = classifyStatement(statements[i])
+      if (this.readOnly && c.isModifying) {
+        throw new DatabaseError({
+          message: `Statement ${i + 1} blocked: "${c.kind}" modifies data/schema and this connection is read-only.`,
+          sqlState: '25006',
+          statementIndex: i
+        })
+      }
+    }
+    // a statement PostgreSQL refuses in a transaction: say so before anything runs
+    if (!this.serverVersionNum && statements.some((s) => /\bADD\s+VALUE\b/i.test(s))) {
+      const lease = await this.checkout()
+      try {
+        const r = await lease.client.query<{ v: string }>(`SELECT current_setting('server_version_num') AS v`)
+        this.serverVersionNum = Number(r.rows[0]?.v) || 0
+      } finally {
+        lease.release()
+      }
+    }
+    statements.forEach((s, i) => {
+      const what = refusedInTransaction(s, this.serverVersionNum)
+      if (what) {
+        throw new DatabaseError({
+          message: `Statement ${i + 1} failed: ${what} cannot run inside a transaction. Turn off "One transaction" or run it on its own. Nothing was run.`,
+          code: 'ODG_NOT_IN_TRANSACTION',
+          statementIndex: i
+        })
+      }
+    })
+
+    const lease = await this.checkout()
+    const client = lease.client
+    const scope: ScriptTransactionOutcome['scope'] = lease.owned ? 'own' : 'savepoint'
+    const outcome = (state: ScriptTransactionOutcome['state'], blocksDone?: number): ScriptTransactionOutcome =>
+      blocks ? { scope, state, blocks, blocksDone } : { scope, state }
+    let keep = false
+    let broken = false
+    this.inFlight.set(runKey, client)
+    try {
+      try {
+        await client.query(lease.owned ? (this.readOnly ? 'BEGIN READ ONLY' : 'BEGIN') : 'SAVEPOINT odg_script')
+      } catch (err) {
+        const info = toQueryErrorInfo(err)
+        throw new DatabaseError(
+          info.sqlState === '25P02'
+            ? { message: 'Your open transaction has already failed: roll it back first.', sqlState: '25P02' }
+            : info
+        )
+      }
+      let last: ExecuteResult | undefined
+      let lastRows: ExecuteResult | undefined
+      let block = -1
+      let current = 0
+      try {
+        for (current = 0; current < statements.length; current++) {
+          if (blockStarts.has(current)) {
+            if (block >= 0) await client.query('RELEASE SAVEPOINT odg_block')
+            await client.query('SAVEPOINT odg_block')
+            block++
+          }
+          const sql = statements[current]
+          const res = await this.runOnClient(client, sql, pageSize, current)
+          last = res
+          if (res.page) lastRows = { ...res, resultStatementIndex: current }
+          await opts.record?.(sql, res)
+        }
+      } catch (err) {
+        const info = { ...toQueryErrorInfo(err) }
+        await opts.record?.(statements[current] ?? '', undefined, info)
+        const failure = (transaction: ScriptTransactionOutcome): DatabaseError =>
+          new DatabaseError({
+            ...info,
+            message: `Statement ${current + 1} failed: ${info.message}`,
+            statementIndex: current,
+            transaction
+          })
+        // a failed block is undone alone; the blocks before it stay for the user to decide.
+        // Stop (57014) always undoes the whole script.
+        if (block > 0 && info.sqlState !== '57014') {
+          try {
+            await client.query('ROLLBACK TO SAVEPOINT odg_block')
+            await client.query('RELEASE SAVEPOINT odg_block')
+          } catch {
+            broken = true
+          }
+          if (!broken && !lease.owned) {
+            await client.query('RELEASE SAVEPOINT odg_script').catch(() => (broken = true))
+            if (!broken) throw failure(outcome('partial', block))
+          }
+          if (!broken && lease.owned && !this.txnLease && !this.beginning) {
+            // the session's open transaction now: the In Txn chip commits or rolls it back
+            this.txnLease = lease
+            this.txnStartedAt = Date.now()
+            keep = true
+            throw failure(outcome('partial', block))
+          }
+        }
+        await this.undoScript(lease).catch(() => (broken = true))
+        throw failure(outcome('rolled-back', blocks ? block : undefined))
+      }
+      try {
+        // deferred constraints and serialization conflicts only show up here
+        if (lease.owned) await client.query('COMMIT')
+        else await client.query('RELEASE SAVEPOINT odg_script')
+      } catch (err) {
+        const info = toQueryErrorInfo(err)
+        await opts.record?.(lease.owned ? 'COMMIT' : 'RELEASE SAVEPOINT odg_script', undefined, info)
+        // COMMIT that fails has already ended the transaction
+        if (!lease.owned) await this.undoScript(lease).catch(() => (broken = true))
+        throw new DatabaseError({ ...info, message: `Commit failed: ${info.message}`, transaction: outcome('rolled-back') })
+      }
+      const result = lastRows ?? last ?? { kind: 'UTILITY' as const, sql: '', durationMs: 0 }
+      return { ...result, durationMs: Date.now() - startedAt, transaction: outcome('committed', blocks || undefined) }
     } catch (err) {
-      throw toQueryErrorInfo(err)
+      if (err instanceof DatabaseError) throw err
+      // BEGIN/COMMIT/savepoint trouble: never leave half a script behind
+      await this.undoScript(lease).catch(() => (broken = true))
+      throw new DatabaseError({ ...toQueryErrorInfo(err), transaction: outcome('rolled-back') })
     } finally {
       this.inFlight.delete(runKey)
-      lease.release()
+      if (!keep) lease.release(broken)
     }
+  }
+
+  private async undoScript(lease: Lease): Promise<void> {
+    if (lease.owned) {
+      await lease.client.query('ROLLBACK')
+    } else {
+      await lease.client.query('ROLLBACK TO SAVEPOINT odg_script')
+      await lease.client.query('RELEASE SAVEPOINT odg_script')
+    }
+  }
+
+  /** one statement of a script transaction; a SELECT shows its first page */
+  private async runOnClient(client: PoolClient, sql: string, pageSize: number, index: number): Promise<ExecuteResult> {
+    const startedAt = Date.now()
+    const c = classifyStatement(sql)
+    if (c.kind === 'SELECT' && c.producesResult) {
+      const cursor = `odg_script_${index}`
+      const declare = `DECLARE "${cursor}" NO SCROLL CURSOR FOR `
+      try {
+        await client.query(declare + sql)
+      } catch (err) {
+        // positions count the DECLARE prefix; report them against the user's SQL
+        throw shiftPosition(toQueryErrorInfo(err), declare.length)
+      }
+      const fetched = await this.fetchRows(client, cursor, pageSize)
+      await client.query(`CLOSE "${cursor}"`)
+      const columns = this.columnsFromRes(fetched)
+      const rows = fetched.rows.map((r, i) => ({ __rowId: i + 1, ...(r as Record<string, unknown>) }))
+      const full = rows.length === pageSize
+      return {
+        kind: 'SELECT',
+        sql,
+        durationMs: Date.now() - startedAt,
+        columns,
+        page: { columns, rows, hasMore: false, fetched: rows.length, totalRows: full ? undefined : rows.length },
+        totalRows: full ? undefined : rows.length,
+        rowsAffected: 0
+      }
+    }
+    return this.inlineResult(await client.query(sql), sql, c.kind, startedAt)
   }
 
   private async fetchRows(

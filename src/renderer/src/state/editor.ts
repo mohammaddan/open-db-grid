@@ -21,6 +21,7 @@ import { splitSqlStatements, statementsForSelection, type SplitStatement } from 
 import { assessStatements } from '@shared/sql/safety'
 import { classifyStatement } from '@shared/sql/classifier'
 import { locateError } from '@shared/sql/errorLocation'
+import { blockStarts, managesOwnTransaction } from '@shared/sql/scriptTransaction'
 import { buildBrowseSql, type FilterCondition } from '@shared/sql/filters'
 import { useUiStore } from './ui'
 import { defaultPageSize, useSettingsStore } from './settings'
@@ -64,6 +65,8 @@ export interface EditorTab {
   /** unset until the tab first shows results: it then follows Settings → Results */
   pageSize?: number
   viewMode?: 'data' | 'structure'
+  /** Run All as one transaction; unset follows Settings → Editor */
+  oneTransaction?: boolean
   /** draft filter rows edited in the browse filter bar */
   filters: FilterCondition[]
   /** filters the current browse result was loaded with (used for paging) */
@@ -132,6 +135,7 @@ interface EditorState {
   ) => Promise<void>
   openStructure: (connectionId: string, target: BrowseTarget) => Promise<void>
   setViewMode: (tabId: string, mode: 'data' | 'structure') => void
+  setOneTransaction: (tabId: string, on: boolean) => void
   goToPage: (tabId: string, pageNumber: number, pageSize?: number) => Promise<void>
   changePageSize: (tabId: string, pageSize: number) => Promise<void>
   closeTab: (id: string) => void
@@ -191,6 +195,7 @@ interface PersistedTab {
   browseTarget: BrowseTarget | null
   pageNumber?: number
   pageSize?: number
+  oneTransaction?: boolean
   viewMode?: 'data' | 'structure'
   filters?: FilterCondition[]
   appliedFilters?: FilterCondition[]
@@ -228,6 +233,7 @@ function loadPersistedState(): {
       browseTarget: t.browseTarget ?? null,
       pageNumber: t.pageNumber ?? 1,
       pageSize: t.pageSize,
+      oneTransaction: typeof t.oneTransaction === 'boolean' ? t.oneTransaction : undefined,
       viewMode: t.viewMode ?? 'data',
       filters: t.filters ?? [],
       appliedFilters: t.appliedFilters ?? []
@@ -258,6 +264,7 @@ function savePersistedState(
         browseTarget: t.browseTarget,
         pageNumber: t.pageNumber,
         pageSize: t.pageSize,
+        oneTransaction: t.oneTransaction,
         viewMode: t.viewMode,
         filters: t.filters,
         appliedFilters: t.appliedFilters
@@ -607,6 +614,10 @@ export const useEditorStore = create<EditorState>((set, get) => ({
     }))
   },
 
+  setOneTransaction(tabId, on) {
+    set((s) => ({ tabs: s.tabs.map((t) => (t.id === tabId ? { ...t, oneTransaction: on } : t)) }))
+  },
+
   setViewMode(tabId, mode) {
     set((s) => ({
       tabs: s.tabs.map((t) => (t.id === tabId ? { ...t, viewMode: mode } : t))
@@ -933,7 +944,13 @@ async run(tabId, mode) {
     // the statements are captured now: confirming runs exactly these, even if
     // the editor text or selection changes while the dialog is open
     const connectionId = tab.connectionId
-    const go = (): Promise<void> => runStatements(tabId, connectionId, sql, statements)
+    // Run All of more than one statement: one transaction when the tab says so
+    const texts = statements.map((x) => x.text)
+    const txn =
+      statements.length > 1 && runsAsOneTransaction(tab) && !managesOwnTransaction(texts)
+        ? { blocks: blockStarts(sql, statements) }
+        : undefined
+    const go = (): Promise<void> => runStatements(tabId, connectionId, sql, statements, txn)
     if (verdict.action === 'block') {
       useUiStore
         .getState()
@@ -1313,7 +1330,8 @@ async function runStatements(
   tabId: string,
   connectionId: string,
   sql: string,
-  statements: SplitStatement[]
+  statements: SplitStatement[],
+  txn?: { blocks: number[] }
 ): Promise<void> {
   const { getState, setState } = useEditorStore
   const update = (patch: Partial<EditorTab>): void =>
@@ -1343,7 +1361,7 @@ async function runStatements(
     }
     const result =
       statements.length > 1
-        ? await window.api.query.executeScript({ ...req, statements: statements.map((x) => x.text) })
+        ? await window.api.query.executeScript({ ...req, statements: statements.map((x) => x.text), transaction: !!txn, blocks: txn?.blocks })
         : await window.api.query.execute({ ...req, sql: statements[0].text })
 
     // rows show at once; the edit plan, FK links and total follow
@@ -1450,4 +1468,8 @@ function appendPage(
     return { ...t, result, hasMore: page.hasMore }
   })
   set({ tabs })
+}
+/** Run All on this tab wraps the script in one transaction */
+export function runsAsOneTransaction(tab: Pick<EditorTab, 'oneTransaction'>): boolean {
+  return tab.oneTransaction ?? useSettingsStore.getState().settings.editor.oneTransaction
 }

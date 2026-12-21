@@ -55,6 +55,7 @@ import {
 } from './CellEditor'
 import { useSettingsStore } from '@renderer/state/settings'
 import { LoadingOverlay } from './LoadingOverlay'
+import { describeOutcome } from '@shared/sql/scriptTransaction'
 
 interface Props {
   tab: EditorTab
@@ -584,6 +585,9 @@ export function ResultTable(props: Props): JSX.Element {
           )}
         </span>
         {!tab.running && <span className="result-meta">{kindLabel}</span>}
+        {!tab.running && !tab.error && tab.result?.transaction && (
+          <span className="result-meta txn-outcome">{describeOutcome(tab.result.transaction)}</span>
+        )}
 
         {tab.hasMore && tab.kind !== 'browse' && (
           <button
@@ -702,7 +706,14 @@ export function ResultTable(props: Props): JSX.Element {
         </button>
       </div>
 
-      {tab.error && <div className="result-error">{tab.error.message}</div>}
+      {tab.error && (
+        <div className="result-error">
+          {tab.error.message}
+          {tab.error.transaction && (
+            <div className={'result-error-txn ' + tab.error.transaction.state}>{describeOutcome(tab.error.transaction)}</div>
+          )}
+        </div>
+      )}
 
       <div className="result-body">
         {page ? (

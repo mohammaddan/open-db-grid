@@ -57,6 +57,22 @@ export interface DriverSession {
    */
   execute(sql: string, opts?: { pageSize?: number; sessionKey?: string }): Promise<ExecuteResult>
 
+  /**
+   * Runs a script as one transaction on a connection of its own (a savepoint
+   * inside the user's open transaction). A failure undoes the script; with
+   * blocks, only the failed block, and the transaction stays open for the
+   * user to commit or roll back. `record` sees each statement's outcome.
+   */
+  executeScriptTransaction(
+    statements: string[],
+    opts: {
+      pageSize?: number
+      sessionKey?: string
+      blocks?: number[]
+      record?: (sql: string, result?: ExecuteResult, error?: QueryErrorInfo) => Promise<void>
+    }
+  ): Promise<ExecuteResult>
+
   /** Fetches a page from an open cursor session. */
   fetchPage(sessionId: string, pageSize?: number, pageNumber?: number): Promise<QueryPage>
 
