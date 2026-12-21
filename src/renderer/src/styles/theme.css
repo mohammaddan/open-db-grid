@@ -6196,3 +6196,14 @@ button.status-item.update-notice:hover {
 .settings-content h3.settings-subhead {
   margin-top: 22px;
 }
+
+/* table tabs: how pages are ordered */
+.pagination-order {
+  color: var(--fg-dim);
+  font-family: var(--font-mono);
+  font-size: 11px;
+  white-space: nowrap;
+}
+.pagination-order.nokey {
+  color: var(--warning);
+}

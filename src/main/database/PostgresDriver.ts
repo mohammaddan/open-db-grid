@@ -83,7 +83,44 @@ import { quoteIdent } from '@shared/import/parse'
 import { formatPlanText, parsePlanJson } from '@shared/plan/plan'
 import type { ImportResult } from '@shared/models/importData'
 import { buildPgSsl, mapResultKind } from './postgresHelpers'
-import { buildBrowseSql, type FilterCondition } from '@shared/sql/filters'
+import { buildBrowseSql, buildWhereClause, type FilterCondition } from '@shared/sql/filters'
+import {
+  afterPredicate,
+  orderByClause,
+  orderTerms,
+  orderValueColumns,
+  planPage,
+  reversed,
+  type OrderValues,
+  type PageBounds,
+  type PagePlan
+} from '@shared/sql/keyset'
+import type { BrowsePaging } from '@shared/models/result'
+import type { BrowseOptions } from '@shared/models/explorer'
+
+/** order values selected next to each browsed row (taken off before the rows leave) */
+const ORDER_VALUE_PREFIX = '__odg_o'
+/** a table's key is looked up again after this long (DDL from the editor clears it at once) */
+const TABLE_KEY_TTL_MS = 60_000
+
+interface TableKeyInfo {
+  /** columns of the primary key (or unique NOT NULL index); empty when there is none */
+  key: string[]
+  /** every column of the table, and whether it is NOT NULL */
+  notNull: Record<string, boolean>
+  /** float columns whose text is not exact on this server (before PostgreSQL 12) */
+  lossyText: string[]
+}
+
+/** remembered page bounds, without values of another width (from before the key changed) */
+function saneBounds(bounds: PageBounds, width: number): PageBounds {
+  const keep = (rec: Record<number, OrderValues> | undefined): Record<number, OrderValues> => {
+    const out: Record<number, OrderValues> = {}
+    for (const [k, v] of Object.entries(rec ?? {})) if (Array.isArray(v) && v.length === width) out[Number(k)] = v
+    return out
+  }
+  return { after: keep(bounds.after), first: keep(bounds.first) }
+}
 import type { DriverSession } from './DatabaseDriver'
 
 /**
@@ -426,6 +463,7 @@ export class PostgresDriverSession implements DriverSession {
   ): ExecuteResult {
     {
       this.browseCounts.clear() // DML/DDL may change table row counts
+      this.tableKeys.clear() // and keys
       const base: ExecuteResult = {
         kind: mapResultKind(kind),
         sql,
@@ -1273,6 +1311,7 @@ export class PostgresDriverSession implements DriverSession {
 
         await client.query(inUserTxn ? 'RELEASE SAVEPOINT odg_save_changes' : 'COMMIT')
         this.browseCounts.clear() // rows were added or removed
+        this.tableKeys.clear()
       } catch (err) {
         if (inUserTxn) {
           await client.query('ROLLBACK TO SAVEPOINT odg_save_changes').catch(() => undefined)
@@ -1482,6 +1521,7 @@ async tableColumns(schema: string, table: string): Promise<TableColumnMeta[]> {
       begun = false
       this.metadataCache.clear()
       this.browseCounts.clear()
+      this.tableKeys.clear()
 
       // after the commit: one statement at a time, each in its own implicit transaction
       let afterDone = 0
@@ -1611,7 +1651,8 @@ async tableColumns(schema: string, table: string): Promise<TableColumnMeta[]> {
     target: BrowseTarget,
     pageSize?: number,
     pageNumber?: number,
-    filters?: FilterCondition[]
+    filters?: FilterCondition[],
+    options?: BrowseOptions
   ): Promise<ExecuteResult> {
     const size = Math.min(pageSize ?? DEFAULT_PAGE_SIZE, MAX_PAGE_SIZE)
     const page = Math.max(1, pageNumber ?? 1)
@@ -1619,19 +1660,99 @@ async tableColumns(schema: string, table: string): Promise<TableColumnMeta[]> {
     const table = target.table ?? (target as unknown as { name?: string }).name ?? ''
     const startedAt = Date.now()
     const baseSql = buildBrowseSql(target.schema, table, filters)
-    const sql = `${baseSql}\nLIMIT ${size} OFFSET ${offset}`
+    const where = buildWhereClause(filters)
+    const from = `FROM ${quoteIdent(target.schema)}.${quoteIdent(table)}`
+    let sort = options?.sort ?? null
     const filtered = (filters ?? []).some((f) => f.enabled)
     const sessionId = randomUUID()
+    let sql = `${baseSql}\nLIMIT ${size} OFFSET ${offset}`
+    let paging: BrowsePaging = { key: [], how: page > 1 ? 'offset' : 'start', sort: sort ?? undefined }
+
+    const count = (): Promise<{ total?: number; estimated: boolean }> =>
+      this.browseRowCount(target.schema, table, baseSql, filtered, page > 1)
 
     // A page is already bounded by LIMIT: run it and give the connection back.
     // (Through a cursor it stayed pinned until the idle sweep, and a handful
     // of open table tabs starved the pool.)
+    // the last page's size comes from the count: counted before this page takes
+    // a connection, so the two never wait on each other in a small pool
+    const toEnd = Boolean(options?.toEnd && page > 1)
+    const endCount = toEnd ? await count() : undefined
+
     const loadPage = async (): Promise<import('pg').QueryResult> => {
       const lease = await this.checkout()
       const client = lease.client
       this.inFlight.set(sessionId, client)
       try {
-        return await client.query(sql)
+        const info = await this.tableKey(client, target.schema, table)
+        // a sort column that is gone (renamed, dropped): back to key order
+        if (sort && !(sort.column in info.notNull)) sort = null
+        const key = info.key
+        // ordered by the sort column, then the key: the same rows on the same page every time
+        const terms = orderTerms(key, sort, sort ? !info.notNull[sort.column] : true)
+        // before PostgreSQL 12, float text loses digits: such orders page by OFFSET
+        const exact = !terms.some((t) => info.lossyText.includes(t.column))
+        // remembered values from another order (the key changed): not usable
+        const bounds = options?.bounds && saneBounds(options.bounds, terms.length)
+        const plan: PagePlan | { how: 'end' } =
+          !key.length || !exact
+            ? page > 1
+              ? { how: 'offset', offset }
+              : { how: 'start' }
+            : toEnd
+              ? { how: 'end' }
+              : planPage(page, size, bounds)
+        let order = terms
+        let limit = size
+        let skip = 0
+        const conds: string[] = where ? [`(${where})`] : []
+        let params: string[] = []
+        if (plan.how === 'after') {
+          const p = afterPredicate(terms, plan.values)
+          conds.push(p.sql)
+          params = p.params
+          skip = plan.offset
+        } else if (plan.how === 'before') {
+          order = reversed(terms)
+          const p = afterPredicate(order, plan.values)
+          conds.push(p.sql)
+          params = p.params
+        } else if (plan.how === 'end') {
+          // the last page holds what is left after the full pages
+          order = reversed(terms)
+          if (endCount?.total !== undefined && !endCount.estimated) {
+            limit = Math.max(1, Math.min(size, endCount.total - offset))
+          }
+        } else if (plan.how === 'offset') {
+          skip = plan.offset
+        }
+        const orderSql = terms.length ? `\nORDER BY ${orderByClause(order)}` : ''
+        const keyset = key.length > 0 && exact
+        const values = keyset ? `, ${orderValueColumns(terms, ORDER_VALUE_PREFIX)}` : ''
+        const whereSql = conds.length ? `\nWHERE ${conds.join(' AND ')}` : ''
+        const res = await client.query(
+          `SELECT *${values} ${from}${whereSql}${orderSql}\nLIMIT ${limit}${skip ? ` OFFSET ${skip}` : ''}`,
+          params
+        )
+        if (plan.how === 'before' || plan.how === 'end') res.rows.reverse()
+        // the page as one plain query, for export and the SQL shown
+        sql = `${baseSql}${terms.length ? `\nORDER BY ${orderByClause(terms)}` : ''}\nLIMIT ${size} OFFSET ${offset}`
+        paging = { key: keyset ? key : [], how: plan.how, sort: sort ?? undefined }
+        if (keyset) {
+          const valuesOf = (row: Record<string, unknown>): OrderValues =>
+            terms.map((_, i) => (row[ORDER_VALUE_PREFIX + i] ?? null) as string | null)
+          const rows = res.rows as Record<string, unknown>[]
+          paging = {
+            key,
+            sort: sort ?? undefined,
+            how: plan.how,
+            first: rows.length ? valuesOf(rows[0]) : undefined,
+            last: rows.length ? valuesOf(rows[rows.length - 1]) : undefined
+          }
+          for (const row of rows) for (let i = 0; i < terms.length; i++) delete row[ORDER_VALUE_PREFIX + i]
+          res.fields = res.fields.filter((f) => !f.name.startsWith(ORDER_VALUE_PREFIX))
+        }
+        return res
       } catch (err) {
         throw toQueryErrorInfo(err)
       } finally {
@@ -1639,8 +1760,6 @@ async tableColumns(schema: string, table: string): Promise<TableColumnMeta[]> {
         lease.release()
       }
     }
-    const count = (): Promise<{ total?: number; estimated: boolean }> =>
-      this.browseRowCount(target.schema, table, baseSql, filtered, page > 1)
     const fks = (): Promise<ForeignKeyRef[]> => this.foreignKeys(target.schema, table)
 
     let res: import('pg').QueryResult
@@ -1684,8 +1803,58 @@ async tableColumns(schema: string, table: string): Promise<TableColumnMeta[]> {
       totalRows,
       totalRowsEstimated: counted.estimated || undefined,
       rowsAffected: 0,
-      foreignKeys
+      foreignKeys,
+      paging
     }
+  }
+
+  /** the columns that identify a row, for keyset paging: the primary key, else a unique index on NOT NULL columns */
+  private tableKeys = new Map<string, { info: TableKeyInfo; at: number }>()
+
+  private async tableKey(client: PoolClient, schema: string, table: string): Promise<TableKeyInfo> {
+    const id = JSON.stringify([schema, table])
+    const hit = this.tableKeys.get(id)
+    if (hit && Date.now() - hit.at < TABLE_KEY_TTL_MS) return hit.info
+    if (!this.serverVersionNum) {
+      const v = await client.query<{ v: string }>(`SELECT current_setting('server_version_num') AS v`)
+      this.serverVersionNum = Number(v.rows[0]?.v) || 0
+    }
+    // INCLUDE columns (PG11+) are not part of the key
+    const keyAtts = this.serverVersionNum >= 110000 ? 'i.indnkeyatts' : 'i.indnatts'
+    const res = await client.query<{ cols: string[] }>(
+      `SELECT array_agg(a.attname::text ORDER BY k.ord) AS cols
+         FROM pg_index i
+         JOIN pg_class c ON c.oid = i.indrelid
+         JOIN pg_namespace n ON n.oid = c.relnamespace
+         CROSS JOIN LATERAL unnest(i.indkey::int2[]) WITH ORDINALITY AS k(attnum, ord)
+         JOIN pg_attribute a ON a.attrelid = i.indrelid AND a.attnum = k.attnum
+        WHERE n.nspname = $1 AND c.relname = $2
+          AND (i.indisprimary OR i.indisunique) AND i.indisvalid AND i.indimmediate
+          AND i.indpred IS NULL AND i.indexprs IS NULL
+          AND k.ord <= ${keyAtts}
+        GROUP BY i.indexrelid, i.indisprimary
+       HAVING bool_and(a.attnotnull)
+        ORDER BY i.indisprimary DESC, count(*), i.indexrelid
+        LIMIT 1`,
+      [schema, table]
+    )
+    const cols = await client.query<{ name: string; notnull: boolean; typ: number }>(
+      `SELECT a.attname::text AS name, a.attnotnull AS notnull, a.atttypid::int AS typ
+         FROM pg_attribute a
+         JOIN pg_class c ON c.oid = a.attrelid
+         JOIN pg_namespace n ON n.oid = c.relnamespace
+        WHERE n.nspname = $1 AND c.relname = $2 AND a.attnum > 0 AND NOT a.attisdropped`,
+      [schema, table]
+    )
+    const notNull: Record<string, boolean> = {}
+    for (const r of cols.rows) notNull[r.name] = r.notnull
+    // float4/float8 print every digit only from PostgreSQL 12 (extra_float_digits = 1)
+    const lossyText =
+      this.serverVersionNum >= 120000 ? [] : cols.rows.filter((r) => r.typ === 700 || r.typ === 701).map((r) => r.name)
+    const info: TableKeyInfo = { key: res.rows[0]?.cols ?? [], notNull, lossyText }
+    if (this.tableKeys.size > 200) this.tableKeys.clear()
+    this.tableKeys.set(id, { info, at: Date.now() })
+    return info
   }
 
   // -------------------------------------------------------------------------
@@ -1757,6 +1926,7 @@ async tableColumns(schema: string, table: string): Promise<TableColumnMeta[]> {
       await client.query(inUserTxn ? 'RELEASE SAVEPOINT odg_import' : 'COMMIT')
       begun = false
       this.browseCounts.clear()
+      this.tableKeys.clear()
       if (!inUserTxn) {
         // fresh statistics so the table's ≈ estimate is right; best effort
         await client.query(`ANALYZE ${qualified}`).catch(() => undefined)

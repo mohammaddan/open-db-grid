@@ -9,6 +9,7 @@ import type {
   ExplorerNode,
   ExplorerChildrenRequest,
   BrowseTarget,
+  BrowseOptions,
   SafeEditPlan,
   RowChanges,
   SaveEditsResult,
@@ -103,7 +104,8 @@ export interface RendererApi {
       target: BrowseTarget,
       pageSize?: number,
       pageNumber?: number,
-      filters?: FilterCondition[]
+      filters?: FilterCondition[],
+      options?: BrowseOptions
     ) => Promise<ExecuteResult>
     structure: (connectionId: string, target: BrowseTarget) => Promise<TableStructureInfo>
     searchTables: (connectionId: string, query: string) => Promise<TableSearchResult[]>

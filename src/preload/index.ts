@@ -7,7 +7,7 @@ import type {
   ConnectionTestRequest
 } from '@shared/models/connection'
 import type { ExecuteRequest, ExplainRequest, ExportRequest } from '@shared/models/result'
-import type { ExplorerChildrenRequest, BrowseTarget } from '@shared/models/explorer'
+import type { ExplorerChildrenRequest, BrowseTarget, BrowseOptions } from '@shared/models/explorer'
 import type { SafeEditPlan, RowChanges } from '@shared/models/explorer'
 import type { ApplyDesignRequest } from '@shared/design/tableDesign'
 import type { AppSettings, SettingsPatch } from '@shared/models/settings'
@@ -73,8 +73,9 @@ const api: RendererApi = {
       target: BrowseTarget,
       pageSize?: number,
       pageNumber?: number,
-      filters?: FilterCondition[]
-    ) => call(IPC.explorerBrowse, connectionId, target, pageSize, pageNumber, filters),
+      filters?: FilterCondition[],
+      options?: BrowseOptions
+    ) => call(IPC.explorerBrowse, connectionId, target, pageSize, pageNumber, filters, options),
     structure: (connectionId: string, target: BrowseTarget) =>
       call(IPC.explorerStructure, connectionId, target),
     searchTables: (connectionId: string, query: string) =>

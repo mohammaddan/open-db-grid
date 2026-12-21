@@ -261,6 +261,15 @@ Production box makes risky statements ask first. Read-only connections get a qui
 label. Settings → Appearance switches between band and frame, band only, or off. Below 1380px the
 less-used toolbar buttons show only their icons.
 
+**Keyset paging**: table tabs order their rows by the table's key (the primary key, or a unique
+index on NOT NULL columns), so every page holds the same rows each time and nothing is repeated
+or skipped when the table changes between pages. Next, previous, first and last start from the
+key of the page next to them, so page 20,000 of a large table loads as fast as page 1; a page
+you jump to without having seen the ones near it uses OFFSET once, still in key order. Clicking
+a column header sorts the whole table on the server (NULLs last ascending, first descending; the
+key breaks ties), not only the rows on screen. The footer says how pages are ordered, or
+"no key: pages use OFFSET" for tables and views without a key.
+
 **Settings** (`Ctrl+,`, the gear in the toolbar, or the command palette): editor font and tab
 size, rows per page and the "load more" row limit, SQL formatting with a live preview, safety
 confirmations, keyboard shortcuts, theme and updates. Changes apply immediately.
@@ -275,17 +284,17 @@ Hints in the toolbar, tooltips and command palette always show the keys in effec
 ## 9. Running the tests
 
 ```bash
-npm run test:unit                    # 226 unit tests (no external deps)
+npm run test:unit                    # 240 unit tests (no external deps)
 
 npm run db:up                        # dockerized PostgreSQL 16 on 127.0.0.1:54329
-npm run test:integration             # 134 tests against the real server
+npm run test:integration             # 145 tests against the real server
 npm run db:down
 
 npm test                             # everything (integration auto-skips if no DB,
                                      #   override with ODG_TEST_PG_URL)
 ```
 
-Integration coverage: connect/test, cursor paging (10k rows), cancellation, read-only enforcement
+Integration coverage: connect/test, cursor paging (10k rows), keyset paging of table tabs (1M rows, sort, composite keys), cancellation, read-only enforcement
 *at the engine*, safe-edit save + transaction commit/rollback, row insert/delete, export
 correctness, import (100k typed rows, error lines, cancel, sequences, transactions), query plans (text/JSON
 parity, parallel timing, spill and scan hotspots), catalog metadata, error `SQLSTATE` reporting, table-open and query-result
@@ -350,4 +359,3 @@ lists every action with its current keys.
 1. **MySQL driver** (+ SQLite for local files) — the registry and shared SQL utilities already
    parameterize by dialect.
 2. **macOS and Windows packages** (signed), using the same auto-update pipeline.
-3. **Keyset paging** for deep pages of huge tables.

@@ -145,6 +145,21 @@ describe.skipIf(!available)('connections are given back to the server', () => {
     await settles(0)
   })
 
+  it('the last page of a table tab loads with a single pooled connection', async () => {
+    const s = await connectSession({ config: { ...config(), poolSize: 1 } })
+    try {
+      const res = await Promise.race([
+        s.browse({ schema: 'pg_catalog', table: 'pg_class' }, 10, 3, undefined, { toEnd: true }),
+        sleep(4000).then(() => 'stuck' as const)
+      ])
+      expect(res).not.toBe('stuck')
+      expect(typeof res === 'object' && res.paging?.how).toBe('end')
+    } finally {
+      await Promise.race([s.dispose(), sleep(2000)])
+    }
+    await settles(0)
+  })
+
   it('disconnecting stops running queries instead of leaving them connected', async () => {
     const s = await open()
     const q = s.execute('DO $$ BEGIN PERFORM pg_sleep(20); END $$').catch((e) => e)

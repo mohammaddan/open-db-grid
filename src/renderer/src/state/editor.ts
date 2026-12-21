@@ -23,6 +23,8 @@ import { classifyStatement } from '@shared/sql/classifier'
 import { locateError } from '@shared/sql/errorLocation'
 import { blockStarts, managesOwnTransaction } from '@shared/sql/scriptTransaction'
 import { buildBrowseSql, type FilterCondition } from '@shared/sql/filters'
+import type { BrowseSort, PageBounds } from '@shared/sql/keyset'
+import type { BrowseOptions } from '@shared/models/explorer'
 import { useUiStore } from './ui'
 import { defaultPageSize, useSettingsStore } from './settings'
 import { STORAGE_KEYS } from '@renderer/lib/storageKeys'
@@ -67,6 +69,8 @@ export interface EditorTab {
   viewMode?: 'data' | 'structure'
   /** Run All as one transaction; unset follows Settings → Editor */
   oneTransaction?: boolean
+  /** table tabs: sorted on the server by this column (the key breaks ties) */
+  browseSort?: BrowseSort | null
   /** draft filter rows edited in the browse filter bar */
   filters: FilterCondition[]
   /** filters the current browse result was loaded with (used for paging) */
@@ -136,7 +140,9 @@ interface EditorState {
   openStructure: (connectionId: string, target: BrowseTarget) => Promise<void>
   setViewMode: (tabId: string, mode: 'data' | 'structure') => void
   setOneTransaction: (tabId: string, on: boolean) => void
-  goToPage: (tabId: string, pageNumber: number, pageSize?: number) => Promise<void>
+  goToPage: (tabId: string, pageNumber: number, pageSize?: number, opts?: { toEnd?: boolean }) => Promise<void>
+  /** table tabs: sort on the server by one column, or back to key order */
+  setBrowseSort: (tabId: string, sort: BrowseSort | null) => Promise<void>
   changePageSize: (tabId: string, pageSize: number) => Promise<void>
   closeTab: (id: string) => void
   activate: (id: string) => void
@@ -196,6 +202,7 @@ interface PersistedTab {
   pageNumber?: number
   pageSize?: number
   oneTransaction?: boolean
+  browseSort?: BrowseSort | null
   viewMode?: 'data' | 'structure'
   filters?: FilterCondition[]
   appliedFilters?: FilterCondition[]
@@ -234,6 +241,7 @@ function loadPersistedState(): {
       pageNumber: t.pageNumber ?? 1,
       pageSize: t.pageSize,
       oneTransaction: typeof t.oneTransaction === 'boolean' ? t.oneTransaction : undefined,
+      browseSort: validSort(t.browseSort),
       viewMode: t.viewMode ?? 'data',
       filters: t.filters ?? [],
       appliedFilters: t.appliedFilters ?? []
@@ -265,6 +273,7 @@ function savePersistedState(
         pageNumber: t.pageNumber,
         pageSize: t.pageSize,
         oneTransaction: t.oneTransaction,
+        browseSort: t.browseSort ?? undefined,
         viewMode: t.viewMode,
         filters: t.filters,
         appliedFilters: t.appliedFilters
@@ -353,7 +362,7 @@ export const useEditorStore = create<EditorState>((set, get) => ({
           browseTarget,
           title: t.title === from ? to : t.title,
           sql: from === to ? t.sql : `SELECT * FROM "${schema.replace(/"/g, '""')}"."${to.replace(/"/g, '""')}"`,
-          ...(columnsChanged ? { filters: [], appliedFilters: [] } : {})
+          ...(columnsChanged ? { filters: [], appliedFilters: [], browseSort: null } : {})
         }
       })
     }))
@@ -374,8 +383,10 @@ export const useEditorStore = create<EditorState>((set, get) => ({
         tab.browseTarget,
         size,
         pageNum,
-        tab.appliedFilters
+        tab.appliedFilters,
+        browseOptions(tab, size)
       )
+      rememberPage(tab, size, pageNum, result)
       // rows show at once; the old plan stays usable while a reload refreshes it
       set((s) => ({
         tabs: s.tabs.map((t) =>
@@ -398,6 +409,19 @@ export const useEditorStore = create<EditorState>((set, get) => ({
     set((s) => ({
       tabs: s.tabs.map((t) => (t.id === tabId ? { ...t, filters } : t))
     }))
+  },
+
+  async setBrowseSort(tabId, sort) {
+    const tab = get().tabs.find((t) => t.id === tabId)
+    if (!tab || tab.kind !== 'browse' || !tab.browseTarget || tab.running) return
+    if (tab.pending.length > 0) {
+      useUiStore.getState().pushToast('error', 'Save or discard pending edits before sorting.')
+      return
+    }
+    set((s) => ({
+      tabs: s.tabs.map((t) => (t.id === tabId ? { ...t, browseSort: sort, pageNumber: 1 } : t))
+    }))
+    await get().reloadBrowse(tabId)
   },
 
   async applyFilters(tabId, filtersArg) {
@@ -550,7 +574,8 @@ export const useEditorStore = create<EditorState>((set, get) => ({
       activeTabByConnection: { ...s.activeTabByConnection, [connKey]: id }
     }))
     try {
-      const result = await window.api.explorer.browse(connectionId, target, defaultPageSize(), 1, filters)
+      const result = await window.api.explorer.browse(connectionId, target, defaultPageSize(), 1, filters, browseOptions(tab, defaultPageSize()))
+      rememberPage(tab, defaultPageSize(), 1, result)
       // show the rows now; editing switches on when the plan arrives
       set((s) => ({
         tabs: s.tabs.map((t) =>
@@ -624,7 +649,7 @@ export const useEditorStore = create<EditorState>((set, get) => ({
     }))
   },
 
-  async goToPage(tabId, pageNumber, newPageSize) {
+  async goToPage(tabId, pageNumber, newPageSize, opts) {
     const tab = get().tabs.find((t) => t.id === tabId)
     if (!tab || !tab.connectionId || tab.running) return
     const size = newPageSize ?? tab.pageSize ?? defaultPageSize()
@@ -641,8 +666,10 @@ export const useEditorStore = create<EditorState>((set, get) => ({
           tab.browseTarget,
           size,
           pageNum,
-          tab.appliedFilters
+          tab.appliedFilters,
+          { ...browseOptions(tab, size), toEnd: opts?.toEnd }
         )
+        rememberPage(tab, size, pageNum, result)
         // same table on every page: the edit plan carries over
         set((s) => ({
           tabs: s.tabs.map((t) =>
@@ -701,6 +728,7 @@ export const useEditorStore = create<EditorState>((set, get) => ({
   },
 
   closeTab(id) {
+    pageBounds.delete(id)
     const tabs = get().tabs
     const idx = tabs.findIndex((t) => t.id === id)
     if (idx < 0) return
@@ -1472,4 +1500,61 @@ function appendPage(
 /** Run All on this tab wraps the script in one transaction */
 export function runsAsOneTransaction(tab: Pick<EditorTab, 'oneTransaction'>): boolean {
   return tab.oneTransaction ?? useSettingsStore.getState().settings.editor.oneTransaction
+}
+
+// ---------------------------------------------------------------------------
+// Keyset paging: where each page of a table tab starts and ends
+// ---------------------------------------------------------------------------
+
+/** per tab: the bounds of the pages it has seen, for one filter/sort/size */
+const pageBounds = new Map<string, { ctx: string; bounds: PageBounds }>()
+
+const boundsContext = (tab: Pick<EditorTab, 'browseTarget' | 'appliedFilters' | 'browseSort'>, size: number): string =>
+  JSON.stringify([tab.browseTarget, tab.appliedFilters, tab.browseSort ?? null, size])
+
+function boundsOf(tab: EditorTab, size: number): PageBounds {
+  const ctx = boundsContext(tab, size)
+  let entry = pageBounds.get(tab.id)
+  // another filter, sort or page size: the pages are different ones
+  if (!entry || entry.ctx !== ctx) {
+    entry = { ctx, bounds: { after: {}, first: {} } }
+    pageBounds.set(tab.id, entry)
+  }
+  return entry.bounds
+}
+
+function browseOptions(tab: EditorTab, size: number): BrowseOptions {
+  return { sort: tab.browseSort ?? null, bounds: boundsOf(tab, size) }
+}
+
+function rememberPage(tab: EditorTab, size: number, page: number, result: ExecuteResult): void {
+  const p = result.paging
+  // the sort column is gone (renamed or dropped): the tab goes back to key order
+  if (p && tab.browseSort && !p.sort) {
+    useEditorStore.setState((s) => ({
+      tabs: s.tabs.map((t) => (t.id === tab.id ? { ...t, browseSort: null } : t))
+    }))
+    pageBounds.delete(tab.id)
+    return
+  }
+  if (!p?.key.length) return
+  const bounds = boundsOf(tab, size)
+  if (p.first) bounds.first[page] = p.first
+  if (p.last && result.page?.hasMore !== false) bounds.after[page + 1] = p.last
+  // a long walk keeps the pages near where the tab is
+  const keep = (rec: Record<number, unknown>): void => {
+    const pages = Object.keys(rec).map(Number)
+    if (pages.length <= 400) return
+    for (const k of pages.sort((a, b) => Math.abs(a - page) - Math.abs(b - page)).slice(400)) delete rec[k]
+  }
+  keep(bounds.after)
+  keep(bounds.first)
+}
+
+function validSort(v: unknown): BrowseSort | undefined {
+  if (!v || typeof v !== 'object') return undefined
+  const o = v as Record<string, unknown>
+  return typeof o.column === 'string' && (o.direction === 'asc' || o.direction === 'desc')
+    ? { column: o.column, direction: o.direction }
+    : undefined
 }

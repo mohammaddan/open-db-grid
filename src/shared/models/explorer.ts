@@ -3,6 +3,7 @@
 // catalogs, so the renderer never issues metadata SQL itself.
 
 import type { QueryErrorInfo } from './result'
+import type { BrowseSort, PageBounds } from '../sql/keyset'
 
 /** Result column descriptors come from the result model. */
 export type { QueryColumn } from './result'
@@ -62,6 +63,16 @@ export interface ExplorerChildrenRequest {
 export interface BrowseTarget {
   schema: string
   table: string
+}
+
+/** how a table tab asks for a page */
+export interface BrowseOptions {
+  /** server-side sort on one column (the key breaks ties) */
+  sort?: BrowseSort | null
+  /** where the pages this tab has seen start and end, for keyset paging */
+  bounds?: PageBounds
+  /** the last page: read the order backwards from the end */
+  toEnd?: boolean
 }
 
 export interface TableIdentity {

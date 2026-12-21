@@ -89,7 +89,25 @@ export function ResultTable(props: Props): JSX.Element {
 
   const [widths, setWidths] = useState<Record<string, number>>({})
   const [order, setOrder] = useState<string[] | null>(null)
-  const [sortColumns, setSortColumns] = useState<SortColumn[]>([])
+  const [localSort, setLocalSort] = useState<SortColumn[]>([])
+  // a table tab sorts on the server (every page); a query result sorts the rows it shows
+  const serverSort = tab.kind === 'browse' && !!tab.browseTarget
+  const setBrowseSort = useEditorStore((s) => s.setBrowseSort)
+  const browseSort = tab.browseSort
+  const sortColumns: SortColumn[] = useMemo(
+    () =>
+      serverSort
+        ? browseSort
+          ? [{ columnKey: browseSort.column, direction: browseSort.direction === 'desc' ? 'DESC' : 'ASC' }]
+          : []
+        : localSort,
+    [serverSort, browseSort, localSort]
+  )
+  const setSortColumns = (next: SortColumn[]): void => {
+    if (!serverSort) return setLocalSort(next)
+    const first = next[0]
+    void setBrowseSort(tab.id, first ? { column: first.columnKey, direction: first.direction === 'DESC' ? 'desc' : 'asc' } : null)
+  }
   const [filter, setFilter] = useState('')
   const [selectedRows, setSelectedRows] = useState<ReadonlySet<number>>(new Set())
   const [lastCell, setLastCell] = useState<{ row: ResultRow; key: string } | null>(null)
@@ -127,6 +145,8 @@ export function ResultTable(props: Props): JSX.Element {
   const showPagination = (totalRows !== undefined && totalRows > pageSize) || tab.hasMore || pageNumber > 1
 
   const handlePageChange = (targetPage: number) => {
+    // the last page of a table tab is read back from the end
+    const opts = { toEnd: totalPages !== undefined && targetPage === totalPages && targetPage > 1 }
     if (pendingTotal > 0) {
       useUiStore.getState().requestConfirm({
         title: 'Unsaved Changes',
@@ -135,12 +155,12 @@ export function ResultTable(props: Props): JSX.Element {
         danger: true,
         onConfirm: () => {
           props.onDiscardEdits()
-          void goToPage(tab.id, targetPage, pageSize)
+          void goToPage(tab.id, targetPage, pageSize, opts)
         }
       })
       return
     }
-    void goToPage(tab.id, targetPage, pageSize)
+    void goToPage(tab.id, targetPage, pageSize, opts)
   }
 
   const handleJumpSubmit = (e?: React.FormEvent) => {
@@ -192,7 +212,7 @@ export function ResultTable(props: Props): JSX.Element {
         })
       )
     }
-    if (sortColumns.length > 0) {
+    if (!serverSort && sortColumns.length > 0) {
       const { columnKey, direction } = sortColumns[0]
       const cmp = (a: ResultRow, b: ResultRow): number => {
         const av = a[columnKey]
@@ -206,7 +226,7 @@ export function ResultTable(props: Props): JSX.Element {
       rows = [...rows].sort((a, b) => (direction === 'DESC' ? -cmp(a, b) : cmp(a, b)))
     }
     return rows
-  }, [page?.rows, filter, sortColumns])
+  }, [page?.rows, filter, sortColumns, serverSort])
 
   // overlay pending edits for display (the store rows stay pristine)
   // new rows always sit at the bottom, outside search and sort, so a row
@@ -367,7 +387,8 @@ export function ResultTable(props: Props): JSX.Element {
         width: widths[name] ?? undefined,
         minWidth: 70,
         resizable: true,
-        sortable: true,
+        // the server can't order json, xml or geometric values
+        sortable: !serverSort || !UNSORTABLE_TYPES.has(qc?.typeOid ?? 0),
         draggable: true,
         // new rows take any real table column (PK included); existing rows
         // only non-key columns, and never once marked for deletion
@@ -428,7 +449,7 @@ export function ResultTable(props: Props): JSX.Element {
     }
     return cols
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [orderedColumns, resultColumns, widths, pendingCells, canChange, deletedKeys, tab.plan, fkByColumn])
+  }, [orderedColumns, resultColumns, widths, pendingCells, canChange, deletedKeys, tab.plan, fkByColumn, serverSort])
 
   /** same rule as the column's `editable`, for one cell */
   function cellEditable(row: ResultRow, key: string): boolean {
@@ -832,6 +853,27 @@ export function ResultTable(props: Props): JSX.Element {
             </span>
             <span className="pagination-dot">•</span>
             <span className="pagination-duration">{duration} ms</span>
+            {tab.result?.paging && (
+              <>
+                <span className="pagination-dot">•</span>
+                {tab.result.paging.key.length ? (
+                  <span
+                    className="pagination-order"
+                    title={`Pages follow ${tab.result.paging.sort ? 'this sort, then ' : ''}the table's key (${tab.result.paging.key.join(', ')}): each page loads as fast as the first, and rows changed meanwhile are neither repeated nor skipped.`}
+                  >
+                    by {tab.result.paging.sort ? `${tab.result.paging.sort.column} ${tab.result.paging.sort.direction === 'desc' ? '↓' : '↑'}, ` : ''}
+                    {tab.result.paging.key.join(', ')}
+                  </span>
+                ) : (
+                  <span
+                    className="pagination-order nokey"
+                    title="This table has no primary key or unique NOT NULL index, so pages are counted with OFFSET: deep pages are slower, and rows changed meanwhile can shift between pages."
+                  >
+                    no key: pages use OFFSET
+                  </span>
+                )}
+              </>
+            )}
           </div>
 
           <div className="spacer" />
@@ -1022,3 +1064,6 @@ export function ResultTable(props: Props): JSX.Element {
     </div>
   )
 }
+
+/** types PostgreSQL can't sort with ORDER BY: json, xml and the geometric ones (and their arrays) */
+const UNSORTABLE_TYPES = new Set([114, 199, 142, 143, 600, 601, 602, 603, 604, 628, 718, 1017, 1018, 1019, 1020, 1027, 629, 719])

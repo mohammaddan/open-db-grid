@@ -3,6 +3,8 @@
 
 export type ResultKind = 'SELECT' | 'DML' | 'DDL' | 'UTILITY' | 'EXPLAIN' | 'UNKNOWN'
 
+import type { BrowseSort, OrderValues } from '../sql/keyset'
+
 export interface QueryColumn {
   name: string
   /** Postgres format_type() display (e.g. `character varying(255)`). */
@@ -119,6 +121,8 @@ export interface ExecuteResult {
   planJson?: string
   /** table browse only: outgoing foreign keys of the browsed table */
   foreignKeys?: ForeignKeyRef[]
+  /** table browse only: how the page was ordered and found */
+  paging?: BrowsePaging
 }
 
 export interface ScriptStatementResult {
@@ -198,4 +202,15 @@ export interface ExplainResult {
   json?: string
   analyzed?: boolean
   durationMs: number
+}
+/** how a table tab's page was ordered and found */
+export interface BrowsePaging {
+  /** the key the order ends with; empty when the table has none (pages use OFFSET) */
+  key: string[]
+  sort?: BrowseSort
+  /** start, right after / before a known page, OFFSET, or read back from the end */
+  how: 'start' | 'after' | 'before' | 'offset' | 'end'
+  /** order values of the page's first and last rows */
+  first?: OrderValues
+  last?: OrderValues
 }

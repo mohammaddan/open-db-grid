@@ -11,7 +11,7 @@ import type {
   TableSearchResult
 } from '@shared/models/explorer'
 import type { ExecuteResult, RelationForeignKey } from '@shared/models/result'
-import type { ExploreSource } from '@shared/models/explorer'
+import type { ExploreSource, BrowseOptions } from '@shared/models/explorer'
 import { ConnectionService } from './ConnectionService'
 import type { SchemaSnapshot } from '@shared/diff/snapshot'
 import type { ApplyDesignRequest, ApplyDesignResult, LoadedTableDesign } from '@shared/design/tableDesign'
@@ -37,10 +37,11 @@ export class ExplorerService {
     target: BrowseTarget,
     pageSize?: number,
     pageNumber?: number,
-    filters?: FilterCondition[]
+    filters?: FilterCondition[],
+    options?: BrowseOptions
   ): Promise<ExecuteResult> {
     const session = await this.connections.ensureSession(connectionId)
-    return session.browse(target, pageSize, pageNumber, filters)
+    return session.browse(target, pageSize, pageNumber, filters, options)
   }
 
   async structure(connectionId: string, target: BrowseTarget): Promise<TableStructureInfo> {

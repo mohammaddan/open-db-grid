@@ -6,7 +6,7 @@ import { app, ipcMain, dialog, BrowserWindow, shell } from 'electron'
 import { IPC } from '@shared/ipc/channels'
 import type { ConnectionSaveRequest, ConnectionTestRequest } from '@shared/models/connection'
 import type { ExecuteRequest, ExplainRequest, ExportRequest } from '@shared/models/result'
-import type { ExplorerChildrenRequest } from '@shared/models/explorer'
+import type { ExplorerChildrenRequest, BrowseOptions } from '@shared/models/explorer'
 import type { ConnectionService } from './services/ConnectionService'
 import type { QueryService } from './services/QueryService'
 import type { ExplorerService } from './services/ExplorerService'
@@ -151,8 +151,9 @@ export function registerIpc(services: AppServices): void {
       target: { schema: string; table: string },
       pageSize?: number,
       pageNumber?: number,
-      filters?: FilterCondition[]
-    ) => explorer.browse(connectionId, target, pageSize, pageNumber, filters)
+      filters?: FilterCondition[],
+      options?: BrowseOptions
+    ) => explorer.browse(connectionId, target, pageSize, pageNumber, filters, options)
   )
   handle(
     IPC.explorerStructure,

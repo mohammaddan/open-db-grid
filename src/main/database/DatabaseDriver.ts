@@ -21,6 +21,7 @@ import type {
   RelationForeignKey
 } from '@shared/models/result'
 import type {
+  BrowseOptions,
   ExplorerNode,
   ExploreSource,
   SafeEditPlan,
@@ -130,7 +131,8 @@ export interface DriverSession {
     target: BrowseTarget,
     pageSize?: number,
     pageNumber?: number,
-    filters?: FilterCondition[]
+    filters?: FilterCondition[],
+    options?: BrowseOptions
   ): Promise<ExecuteResult>
 
   // transactions
