@@ -27,6 +27,9 @@ export const IPC = {
   queryClose: 'query:close',
   queryTotal: 'query:total',
   queryExport: 'query:export',
+  queryExportCancel: 'query:export-cancel',
+  /** main → renderer */
+  exportProgress: 'query:export-progress',
   querySaveEdits: 'query:save-edits',
   // explorer ---------------------------------------------------------------
   explorerChildren: 'explorer:children',

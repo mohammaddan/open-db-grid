@@ -35,6 +35,16 @@ import { extractApiError } from '@renderer/lib/api'
 
 export type EditorTabKind = 'query' | 'browse'
 
+export interface RunningExport {
+  id: string
+  format: ExportFormat
+  /** written so far */
+  rows: number
+  total?: number
+  estimated?: boolean
+  stopping?: boolean
+}
+
 export interface EditorTab {
   id: string
   kind: EditorTabKind
@@ -51,7 +61,7 @@ export interface EditorTab {
   /** pending edits are being written to the database */
   saving?: boolean
   /** an export of this result is being written */
-  exporting?: ExportFormat
+  exporting?: RunningExport
   result: ExecuteResult | null
   error: QueryErrorInfo | null
   plan: SafeEditPlan | null
@@ -156,7 +166,9 @@ interface EditorState {
   explain: (tabId: string, analyze: boolean, confirmed?: boolean) => Promise<void>
   /** opens a pasted EXPLAIN output (text or JSON) in a new tab; returns an error message */
   openPlanTab: (text: string) => string | null
-  exportResult: (tabId: string, format: ExportFormat) => Promise<void>
+  /** scope: for table tabs, the page shown or every row */
+  exportResult: (tabId: string, format: ExportFormat, scope?: 'page' | 'all') => Promise<void>
+  cancelExport: (tabId: string) => Promise<void>
   applyEdit: (
     tabId: string,
     rowKey: number,
@@ -918,35 +930,78 @@ async cancelRun(tabId) {
     }
   },
 
-  async exportResult(tabId, format) {
+  async exportResult(tabId, format, scope) {
     const tab = get().tabs.find((t) => t.id === tabId)
-    if (!tab?.connectionId || !tab.result?.sessionId) return
+    const sessionId = tab?.result?.sessionId
+    if (!tab?.connectionId || !sessionId || tab.exporting) return
+    // what the user saw when they chose: the tab may move on meanwhile
+    const table = tab.kind === 'browse' ? tab.browseTarget?.table : undefined
+    const filtered = tab.appliedFilters.some((f) => f.enabled)
+    const unsaved = pendingChangeCount(tab)
+    const whole = scope !== 'page'
+    const total = whole ? (tab.result?.totalRows ?? tab.result?.page?.totalRows) : tab.result?.page?.rows.length
+    const estimated = whole && Boolean(tab.result?.totalRowsEstimated ?? tab.result?.page?.totalRowsEstimated)
     const conn = useConnectionsStore.getState().connections.find((c) => c.id === tab.connectionId)
-    const name = (conn?.name ?? 'export').replace(/\s+/g, '_') + '-' + Date.now() + '.' + format
+    const name = (table ?? conn?.name ?? 'export').replace(/[\\/:*?"<>|\s]+/g, '_') + '-' + Date.now() + '.' + format
     const filePath = await window.api.dialog.chooseExportFile(name)
     if (!filePath) return
-    const setExporting = (exporting: ExportFormat | undefined): void =>
-      set((s) => ({ tabs: s.tabs.map((t) => (t.id === tabId ? { ...t, exporting } : t)) }))
-    setExporting(format)
+    const exportId = crypto.randomUUID()
+    const setExporting = (change: (e: RunningExport | undefined) => RunningExport | undefined): void =>
+      set((s) => ({ tabs: s.tabs.map((t) => (t.id === tabId ? { ...t, exporting: change(t.exporting) } : t)) }))
+    setExporting(() => ({ id: exportId, format, rows: 0, total, estimated }))
+    const off = window.api.query.onExportProgress((p) => {
+      if (p.exportId === exportId) setExporting((e) => e && { ...e, rows: p.rows })
+    })
+    const toast = useUiStore.getState().pushToast
     try {
       const res = await window.api.query.exportResult({
         connectionId: tab.connectionId,
-        sessionId: tab.result.sessionId,
+        sessionId,
         format,
         filePath,
+        exportId,
+        scope: table === undefined ? undefined : (scope ?? 'page'),
         options: { nullAs: useSettingsStore.getState().settings.results.exportNull }
       })
-      useUiStore.getState().pushToast(
-        'success',
-        'Exported ' + res.rows.toLocaleString() + ' rows (' + format.toUpperCase() + ').'
-      )
+      const rows = res.rows.toLocaleString() + (res.rows === 1 ? ' row' : ' rows')
+      const what =
+        table === undefined
+          ? rows
+          : scope !== 'all'
+            ? `this page of ${table}: ${rows}`
+            : filtered
+              ? `the rows of ${table} matching the filters: ${rows}`
+              : `all of ${table}: ${rows}`
+      const notes = [
+        res.inTransaction ? 'Uncommitted changes of your open transaction are included.' : '',
+        unsaved ? 'Unsaved changes in the grid are not included.' : ''
+      ].filter(Boolean)
+      if (res.missingRows) {
+        toast(
+          'error',
+          `The file is incomplete: it has the first ${rows}, ${res.missingRows.toLocaleString()} are missing. ` +
+            'Inside a transaction a query result is held in memory up to that size. Run the query again after Commit or Rollback, or export from a table tab.'
+        )
+      } else toast('success', [`Exported ${what} (${format.toUpperCase()}).`, ...notes].join(' '))
     } catch (err) {
-      useUiStore.getState().pushToast('error', extractApiError(err).message)
+      const e = extractApiError(err)
+      toast(e.code === 'ODG_EXPORT_CANCELLED' ? 'info' : 'error', e.message)
     } finally {
-      setExporting(undefined)
+      off()
+      setExporting((e) => (e?.id === exportId ? undefined : e))
     }
   },
-async run(tabId, mode) {
+
+  async cancelExport(tabId) {
+    const running = get().tabs.find((t) => t.id === tabId)?.exporting
+    if (!running || running.stopping) return
+    set((s) => ({
+      tabs: s.tabs.map((t) => (t.id === tabId && t.exporting ? { ...t, exporting: { ...t.exporting, stopping: true } } : t))
+    }))
+    await window.api.query.cancelExport(running.id).catch(() => undefined)
+  },
+
+  async run(tabId, mode) {
     const tab = get().tabs.find((t) => t.id === tabId)
     if (!tab || !tab.connectionId) {
       useUiStore.getState().pushToast('error', 'Select a connection for this tab first.')

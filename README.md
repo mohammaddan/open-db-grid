@@ -80,7 +80,8 @@ src/
       metadata.ts             # catalog queries (schemas/tables/views/funcs/seqs/types/…)
       errors.ts               # PG error → QueryErrorInfo (sqlstate/position/detail/hint)
       ssh.ts                  # ssh2 tunnel
-      postgresExport.ts       # streaming CSV/TSV/JSON export
+      postgresExport.ts       # streaming CSV/TSV/JSON export, all engines
+      exportFile.ts           # a file that appears only when complete
       postgresImport.ts       # streaming CSV/JSON import via COPY FROM STDIN
       driverRegistry.ts
     services/                 # app services (one per domain)
@@ -411,9 +412,16 @@ a column header sorts the whole table on the server (NULLs last ascending, first
 key breaks ties), not only the rows on screen. The footer says how pages are ordered, or
 "no key: pages use OFFSET" for tables and views without a key.
 
-**Exports** (CSV, TSV, JSON) from a query tab hold the whole result, not only the loaded rows (inside a MySQL
-transaction, its first 100,000 rows). From a table tab they hold **only the page shown**: for a whole table, run
-`SELECT * FROM t` in a query tab and export that. In CSV and TSV an empty cell is
+**Exports** (CSV, TSV, JSON) from a query tab hold the whole result, not only the loaded rows. From a table tab
+you choose: **all rows**, with the tab's filters and sort, or this page only. The rows come from one read, so changes
+made meanwhile neither repeat nor skip any. The toolbar shows the progress and a Stop button. The file appears only
+when it is complete: a stopped or failed export leaves nothing, and a file of that name stays as it was. Inside
+your open transaction an export includes its uncommitted changes, and the transaction's other statements, Commit too, wait
+until it ends. There, a MySQL query tab exports its first 100,000 rows and says how many are missing; a table tab
+has them all. SQLite can't interrupt a sort inside a transaction, so Stop waits for it; and
+while it exports, saving changes to the same file may have to wait and fail as busy (not with `journal_mode` WAL).
+
+In CSV and TSV an empty cell is
 NULL and `""` is empty text, as in PostgreSQL's own CSV, so the app's import brings back what was exported;
 Settings → Results can write the word `NULL` instead, which is imported as text. PostgreSQL values are the
 server's own text (arrays `{1,2}`, bytea `\x00ff`), binary values of MySQL and SQLite `0x…`. Limits: a NULL in
@@ -435,11 +443,11 @@ Hints in the toolbar, tooltips and command palette always show the keys in effec
 ## 9. Running the tests
 
 ```bash
-npm run test:unit                    # 359 unit tests (no external deps)
+npm run test:unit                    # 362 unit tests (no external deps)
 
 npm run db:up                        # dockerized PostgreSQL 16 on 127.0.0.1:54329
 npm run db:mysql:up                  # dockerized MySQL 8.4 on 127.0.0.1:33069
-npm run test:integration             # 295 tests: 149 PostgreSQL, 81 MySQL, 65 SQLite
+npm run test:integration             # 334 tests: 162 PostgreSQL, 95 MySQL, 77 SQLite
 npm run db:down
 npm run db:mysql:down
 

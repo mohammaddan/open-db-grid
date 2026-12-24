@@ -134,6 +134,7 @@ export function registerIpc(services: AppServices): void {
     queries.close(connectionId, sessionId)
   )
   handle(IPC.queryExport, async (req: ExportRequest) => queries.exportResult(req))
+  handle(IPC.queryExportCancel, async (exportId: string) => queries.cancelExport(exportId))
   handle(
     IPC.querySaveEdits,
     async (connectionId: string, plan: SafeEditPlan, changes: RowChanges) =>

@@ -107,7 +107,9 @@ async function bootstrap(): Promise<void> {
 
   const connections = new ConnectionService(store, credentials)
   const history = new HistoryService(store, connections)
-  const queries = new QueryService(connections, history)
+  const queries = new QueryService(connections, history, (progress) => {
+    for (const w of BrowserWindow.getAllWindows()) w.webContents.send(IPC.exportProgress, progress)
+  })
   const explorer = new ExplorerService(connections)
   const transactions = new TransactionService(connections)
   const saved = new SavedQueriesService(store)

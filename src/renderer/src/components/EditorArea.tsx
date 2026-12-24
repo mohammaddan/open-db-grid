@@ -469,7 +469,7 @@ function TabPane({ tab }: { tab: EditorTab }): JSX.Element {
               onApplyEdit={(rk, col, oldV, newV, pk) => applyEdit(tab.id, rk, col, oldV, newV, pk)}
               onSaveEdits={() => void saveEdits(tab.id)}
               onDiscardEdits={() => discardEdits(tab.id)}
-              onExport={(fmt) => void exportResult(tab.id, fmt)}
+              onExport={(fmt, scope) => void exportResult(tab.id, fmt, scope)}
             />
           </div>
         </div>
@@ -500,7 +500,7 @@ function TabPane({ tab }: { tab: EditorTab }): JSX.Element {
                   onApplyEdit={(rk, col, oldV, newV, pk) => applyEdit(tab.id, rk, col, oldV, newV, pk)}
                   onSaveEdits={() => void saveEdits(tab.id)}
                   onDiscardEdits={() => discardEdits(tab.id)}
-                  onExport={(fmt) => void exportResult(tab.id, fmt)}
+                  onExport={(fmt, scope) => void exportResult(tab.id, fmt, scope)}
                 />
               </PlanOrResult>
             </div>

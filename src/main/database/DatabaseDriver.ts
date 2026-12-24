@@ -114,7 +114,7 @@ export interface DriverSession {
   explain(sql: string, analyze: boolean): Promise<ExplainResult>
 
   /** Streams a cursor session to a file (no full materialization). */
-  exportResult(req: ExportRequest): Promise<ExportResult>
+  exportResult(req: ExportRequest, hooks?: import('./postgresExport').ExportHooks): Promise<ExportResult>
 
   /** Persists pending result-grid edits as parameterized UPDATEs. */
   saveEdits(plan: SafeEditPlan, changes: RowChanges): Promise<SaveEditsResult>

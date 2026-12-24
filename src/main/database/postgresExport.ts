@@ -1,59 +1,80 @@
 // Streaming result export. Reads pages from an open cursor session and writes
-// CSV / TSV / JSON directly to disk — the result is never materialized in
-// memory beyond one page at a time.
+// CSV / TSV / JSON to disk: never more than one page in memory, and the file
+// appears only when it is complete (exportFile.ts).
 
-import { createWriteStream, type WriteStream } from 'node:fs'
 import type { QueryColumn, ExportRequest, ExportResult } from '@shared/models/result'
+import { DatabaseError } from './errors'
+import { openWholeFile } from './exportFile'
 
 export interface CursorPageProvider {
+  /** the columns when the pages don't bring them */
   columns: QueryColumn[]
-  fetchNextPage(maxRows: number): Promise<{ rows: Record<string, unknown>[]; hasMore: boolean }>
+  /** `columns`: as read now, which may differ from when the result was first shown */
+  fetchNextPage(maxRows: number): Promise<{ rows: Record<string, unknown>[]; hasMore: boolean; columns?: QueryColumn[] }>
 }
+
+export interface ExportHooks {
+  /** Stop was pressed */
+  signal?: AbortSignal
+  onProgress?: (rows: number) => void
+}
+
+const PAGE_ROWS = 1000
+const PROGRESS_INTERVAL_MS = 250
+
+export const exportStopped = (): DatabaseError =>
+  new DatabaseError({ message: 'Export stopped. No file was saved.', code: 'ODG_EXPORT_CANCELLED' })
 
 export async function streamExport(
   provider: CursorPageProvider,
-  request: ExportRequest
+  request: ExportRequest,
+  hooks: ExportHooks = {},
+  openFile: typeof openWholeFile = openWholeFile
 ): Promise<ExportResult> {
   const startedAt = Date.now()
-  const stream = createWriteStream(request.filePath, { flags: 'w', encoding: 'utf8' })
-
-  const pageSize = 1000
+  const json = request.format === 'json'
+  const encode = encoderFor(request)
+  const checkStop = (): void => {
+    if (hooks.signal?.aborted) throw exportStopped()
+  }
+  checkStop()
+  const file = await openFile(request.filePath)
   let rows = 0
   let bytes = 0
-  let hasMore = true
-
-  const encode = encoderFor(request)
-
-  try {
-    if (request.format === 'json') {
-      await write(stream, '[\n')
-    } else {
-      await write(stream, encode.header(provider.columns))
-    }
-
-    let first = true
-    while (hasMore) {
-      const page = await provider.fetchNextPage(pageSize)
-      for (const row of page.rows) {
-        const chunk = encode.row(row, provider.columns, first)
-        if (request.format === 'json' && !first) {
-          bytes += await write(stream, ',\n' + chunk)
-        } else {
-          bytes += await write(stream, chunk)
-        }
-        rows++
-        first = false
-      }
-      hasMore = page.hasMore
-    }
-
-    if (request.format === 'json') {
-      bytes += await write(stream, '\n]\n')
-    }
-  } finally {
-    await closeStream(stream)
+  let shownAt = 0
+  const write = async (text: string): Promise<void> => {
+    if (!text) return
+    await file.write(text)
+    bytes += Buffer.byteLength(text)
   }
-
+  try {
+    let columns: QueryColumn[] | undefined
+    for (let more = true; more; ) {
+      checkStop()
+      const page = await provider.fetchNextPage(PAGE_ROWS)
+      checkStop()
+      let text = ''
+      if (!columns) {
+        columns = page.columns ?? provider.columns
+        text = json ? '[\n' : encode.header(columns)
+      }
+      for (const row of page.rows) {
+        text += json && rows > 0 ? ',\n' + encode.row(row, columns, false) : encode.row(row, columns, rows === 0)
+        rows++
+      }
+      await write(text)
+      more = page.hasMore
+      if (Date.now() - shownAt >= PROGRESS_INTERVAL_MS) {
+        shownAt = Date.now()
+        hooks.onProgress?.(rows)
+      }
+    }
+    if (json) await write('\n]\n')
+    await file.finish(checkStop)
+  } catch (err) {
+    await file.discard()
+    throw err
+  }
   return { rows, bytes, durationMs: Date.now() - startedAt }
 }
 
@@ -95,18 +116,4 @@ function formatValue(value: unknown): string {
   if (value instanceof Date) return value.toISOString()
   if (typeof value === 'object') return JSON.stringify(value)
   return String(value)
-}
-
-function write(stream: WriteStream, chunk: string): Promise<number> {
-  return new Promise((resolve, reject) => {
-    if (chunk.length === 0) return resolve(0)
-    stream.write(chunk, (err) => (err ? reject(err) : resolve(Buffer.byteLength(chunk))))
-  })
-}
-
-function closeStream(stream: WriteStream): Promise<void> {
-  return new Promise((resolve, reject) => {
-    stream.once('error', reject)
-    stream.end(() => resolve())
-  })
 }

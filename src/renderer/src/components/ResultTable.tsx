@@ -55,6 +55,7 @@ import {
 } from './CellEditor'
 import { useSettingsStore } from '@renderer/state/settings'
 import { LoadingOverlay } from './LoadingOverlay'
+import { ContextMenuView, useContextMenu } from './ContextMenu'
 import { describeOutcome } from '@shared/sql/scriptTransaction'
 
 interface Props {
@@ -70,7 +71,8 @@ interface Props {
   ) => void
   onSaveEdits: () => void
   onDiscardEdits: () => void
-  onExport: (format: 'csv' | 'json' | 'tsv') => void
+  /** scope: only for table tabs */
+  onExport: (format: 'csv' | 'json' | 'tsv', scope?: 'page' | 'all') => void
 }
 
 interface ValueViewer {
@@ -571,6 +573,31 @@ export function ResultTable(props: Props): JSX.Element {
     copyText([header, ...lines].join('\n'))
   }
 
+  // -- export -----------------------------------------------------------------
+
+  const exportMenu = useContextMenu()
+  const cancelExport = useEditorStore((s) => s.cancelExport)
+  // a query result is exported whole; so is a table that fits the page
+  const onePage = tab.kind !== 'browse' || (tab.pageNumber === 1 && !tab.hasMore)
+
+  function startExport(e: React.MouseEvent<HTMLButtonElement>, format: 'csv' | 'json' | 'tsv'): void {
+    if (onePage) return props.onExport(format, tab.kind === 'browse' ? 'all' : undefined)
+    const at = e.currentTarget.getBoundingClientRect()
+    const count = (n: string): string => ` (${n})`
+    const filtered = tab.appliedFilters.some((f) => f.enabled)
+    exportMenu.open(
+      e,
+      [
+        {
+          label: (filtered ? 'All rows matching the filters' : 'All rows') + (totalRows !== undefined ? count(totalText(totalRows)) : ''),
+          action: () => props.onExport(format, 'all')
+        },
+        { label: 'This page only' + count((page?.rows.length ?? 0).toLocaleString()), action: () => props.onExport(format, 'page') }
+      ],
+      { x: at.left, y: at.bottom + 4 }
+    )
+  }
+
   // -- render -----------------------------------------------------------------
 
   const fetched = page?.fetched ?? 0
@@ -706,30 +733,40 @@ export function ResultTable(props: Props): JSX.Element {
 
         <div className="sep" />
 
-        <button
-          className="btn"
-          onClick={() => props.onExport('csv')}
-          disabled={!tab.result?.sessionId || Boolean(tab.exporting)}
-          title="Export CSV"
-        >
-          {tab.exporting === 'csv' ? <Loader2 size={12} className="spin" /> : <Download size={12} />} CSV
-        </button>
-        <button
-          className="btn"
-          onClick={() => props.onExport('json')}
-          disabled={!tab.result?.sessionId || Boolean(tab.exporting)}
-          title="Export JSON"
-        >
-          {tab.exporting === 'json' ? <Loader2 size={12} className="spin" /> : <Download size={12} />} JSON
-        </button>
-        <button
-          className="btn"
-          onClick={() => props.onExport('tsv')}
-          disabled={!tab.result?.sessionId || Boolean(tab.exporting)}
-          title="Export TSV"
-        >
-          {tab.exporting === 'tsv' ? <Loader2 size={12} className="spin" /> : <Download size={12} />} TSV
-        </button>
+        {tab.exporting ? (
+          <>
+            <span className="result-meta export-progress">
+              <Loader2 size={12} className="spin" />{' '}
+              {tab.exporting.stopping
+                ? 'Stopping export…'
+                : `Exporting ${tab.exporting.format.toUpperCase()}: ${tab.exporting.rows.toLocaleString()}` +
+                  (tab.exporting.total !== undefined ? ` of ${tab.exporting.estimated ? '≈ ' : ''}${tab.exporting.total.toLocaleString()}` : '') +
+                  ' rows'}
+            </span>
+            <button
+              className="btn"
+              onClick={() => void cancelExport(tab.id)}
+              disabled={tab.exporting.stopping}
+              title="Stop the export; no file is saved"
+            >
+              <X size={12} /> Stop
+            </button>
+          </>
+        ) : (
+          (['csv', 'json', 'tsv'] as const).map((format) => (
+            <button
+              key={format}
+              className="btn"
+              onClick={(e) => startExport(e, format)}
+              disabled={!tab.result?.sessionId}
+              title={`Export ${format.toUpperCase()}`}
+              aria-haspopup={onePage ? undefined : 'menu'}
+            >
+              <Download size={12} /> {format.toUpperCase()}
+            </button>
+          ))
+        )}
+        {exportMenu.menu && <ContextMenuView menu={exportMenu.menu} onClose={exportMenu.close} />}
       </div>
 
       {tab.error && (

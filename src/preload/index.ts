@@ -6,7 +6,7 @@ import type {
   ConnectionSaveRequest,
   ConnectionTestRequest
 } from '@shared/models/connection'
-import type { ExecuteRequest, ExplainRequest, ExportRequest } from '@shared/models/result'
+import type { ExecuteRequest, ExplainRequest, ExportProgress, ExportRequest } from '@shared/models/result'
 import type { ExplorerChildrenRequest, BrowseTarget, BrowseOptions } from '@shared/models/explorer'
 import type { SafeEditPlan, RowChanges } from '@shared/models/explorer'
 import type { ApplyDesignRequest } from '@shared/design/tableDesign'
@@ -61,6 +61,14 @@ const api: RendererApi = {
     totalRows: (connectionId: string, sessionId: string) =>
       call(IPC.queryTotal, connectionId, sessionId),
     exportResult: (req: ExportRequest) => call(IPC.queryExport, req),
+    cancelExport: (exportId: string) => call(IPC.queryExportCancel, exportId),
+    onExportProgress: (callback: (p: ExportProgress) => void) => {
+      const handler = (_: unknown, p: ExportProgress): void => callback(p)
+      ipcRenderer.on(IPC.exportProgress, handler)
+      return () => {
+        ipcRenderer.removeListener(IPC.exportProgress, handler)
+      }
+    },
     saveEdits: (connectionId: string, plan: SafeEditPlan, changes: RowChanges) =>
       call(IPC.querySaveEdits, connectionId, plan, changes)
   },

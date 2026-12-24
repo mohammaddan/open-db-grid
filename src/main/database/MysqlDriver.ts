@@ -35,7 +35,7 @@ import type { CopyFileInput } from './postgresImport'
 import { ImportParseError } from '@shared/import/parse'
 import type { ImportResult } from '@shared/models/importData'
 import { classicExplainToTree } from '@shared/plan/mysqlPlan'
-import { streamExport } from './postgresExport'
+import { exportStopped, streamExport, type ExportHooks } from './postgresExport'
 import { mapResultKind } from './postgresHelpers'
 import {
   exploreMysql,
@@ -195,6 +195,10 @@ interface ResultSession {
   lease?: Lease
   /** inside a transaction: every row, read at once */
   memory?: Record<string, unknown>[]
+  /** rows left out of `memory` */
+  missing?: number
+  /** a table tab: every row with its filters and sort, not only the page */
+  allSql?: string
   lastAccessAt: number
 }
 
@@ -280,7 +284,8 @@ class RowStream {
     this.conn.resume()
     await this.ready
     if (this.error) throw this.error
-    if (this.buffer.length >= 1 || this.ended) this.conn.pause()
+    // never once it ended: nothing would resume the connection for the next statement
+    if (this.buffer.length >= 1 && !this.ended) this.conn.pause()
   }
 
   async take(n: number): Promise<Record<string, unknown>[]> {
@@ -296,6 +301,27 @@ class RowStream {
       left -= got.length
       if (got.length < chunk) return
     }
+  }
+
+  /** stop waiting: the connection is about to be closed */
+  abandon(err: unknown): void {
+    if (this.ended) return
+    this.error = err
+    this.ended = true
+    this.readyResolve()
+    this.notify()
+  }
+
+  /** reads the rest and throws it away, so the connection can go on */
+  async drain(): Promise<void> {
+    this.buffer = []
+    try {
+      while (!this.exhausted) await this.take(5000)
+    } catch {
+      // interrupted, which ends it too
+    }
+    this.buffer = []
+    this.conn.resume()
   }
 
   /** at least one more row to come */
@@ -325,6 +351,12 @@ export class MysqlDriverSession implements DriverSession {
   private inFlight = new Map<string, InFlight>()
   private leases = new Set<Lease>()
   private txnLease: Lease | null = null
+  /** an export is reading in the user's transaction: its other statements wait */
+  private txnExport: Promise<void> | null = null
+  /** statements waiting for that, by run key: how Stop takes them out */
+  private readonly waiting = new Map<string, () => void>()
+  /** ends the running exports when the connection closes */
+  private readonly exportStops = new Set<() => void>()
   private beginning = false
   private txnStartedAt: number | null = null
   private metadataCache = new Map<string, { nodes: ExplorerNode[]; ts: number }>()
@@ -450,7 +482,7 @@ export class MysqlDriverSession implements DriverSession {
             if (released) return
             released = true
             this.leases.delete(lease)
-            if (destroy || lease.dirty) c.destroy()
+            if (destroy || lease.dirty) hangUp(c)
             else c.release()
           }
         }
@@ -460,8 +492,23 @@ export class MysqlDriverSession implements DriverSession {
     })
   }
 
+  /** waits for an export in the user's transaction; Stop (by `key`) takes a waiting statement out */
+  private async afterExport(key?: string): Promise<void> {
+    while (this.txnExport) {
+      const stopped = new Promise<never>((_, reject) => {
+        if (key) this.waiting.set(key, () => reject(new DatabaseError({ message: 'Query cancelled.', code: '1317', sqlState: '70100' })))
+      })
+      try {
+        await Promise.race([this.txnExport, stopped])
+      } finally {
+        if (key) this.waiting.delete(key)
+      }
+    }
+  }
+
   /** the user's transaction connection when one is open, else a pooled one set to the current database */
-  private async checkout(): Promise<Lease> {
+  private async checkout(key?: string): Promise<Lease> {
+    while (this.txnExport) await this.afterExport(key)
     if (this.txnLease) {
       const t = this.txnLease
       return { conn: t.conn, owned: false, dirty: false, release: () => undefined }
@@ -581,7 +628,7 @@ export class MysqlDriverSession implements DriverSession {
     mayChange = true
   ): Promise<ExecuteResult> {
     const runKey = sessionKey ?? randomUUID()
-    const lease = await this.checkout()
+    const lease = await this.checkout(runKey)
     const flight: InFlight = { threadId: lease.conn.threadId ?? 0, cancelled: false }
     this.inFlight.set(runKey, flight)
     const inTxn = !lease.owned
@@ -679,9 +726,9 @@ export class MysqlDriverSession implements DriverSession {
   }
 
   /** a stream on a connection of its own, past its column list */
-  private async startStream(sql: string, jsonStrings = false): Promise<{ stream: RowStream; lease: Lease }> {
+  private async startStream(sql: string): Promise<{ stream: RowStream; lease: Lease }> {
     const lease = await this.checkout()
-    const stream = new RowStream(lease.conn, sql, jsonStrings)
+    const stream = new RowStream(lease.conn, sql)
     try {
       await stream.start()
     } catch (err) {
@@ -751,7 +798,7 @@ export class MysqlDriverSession implements DriverSession {
     sql: string,
     pageSize: number
   ): Promise<{ page: QueryPage | null; warning?: string }> {
-    const lease = await this.checkout()
+    const lease = await this.checkout(sessionId)
     const flight: InFlight = { threadId: lease.conn.threadId ?? 0, cancelled: false }
     this.inFlight.set(sessionId, flight)
     try {
@@ -775,6 +822,7 @@ export class MysqlDriverSession implements DriverSession {
         fetched: Math.min(pageSize, all.length),
         totalRows: all.length,
         memory: all,
+        missing: total - all.length,
         lastAccessAt: Date.now()
       })
       const rows = all.slice(0, pageSize).map((r, i) => ({ __rowId: i + 1, ...r }))
@@ -988,6 +1036,11 @@ export class MysqlDriverSession implements DriverSession {
   // -------------------------------------------------------------------------
 
   async cancel(sessionId: string): Promise<CancelResult> {
+    const leave = this.waiting.get(sessionId)
+    if (leave) {
+      leave()
+      return { canceled: true, message: 'The query was waiting and will not run.' }
+    }
     const flight = this.inFlight.get(sessionId)
     if (!flight || !flight.threadId) return { canceled: false, message: 'No running query for this session.' }
     flight.cancelled = true
@@ -1050,6 +1103,7 @@ export class MysqlDriverSession implements DriverSession {
   }
 
   private async endTxn(sql: 'COMMIT' | 'ROLLBACK'): Promise<void> {
+    while (this.txnExport) await this.afterExport()
     if (!this.txnLease) throw new DatabaseError({ message: 'No transaction is open.' })
     const lease = this.txnLease
     this.txnLease = null
@@ -1096,6 +1150,7 @@ export class MysqlDriverSession implements DriverSession {
     let sort = options?.sort ?? null
     const filtered = (filters ?? []).some((f) => f.enabled)
     const sessionId = randomUUID()
+    let allSql = baseSql
     let sql = `${baseSql}\nLIMIT ${size} OFFSET ${offset}`
     let paging: BrowsePaging = { key: [], how: page > 1 ? 'offset' : 'start', sort: sort ?? undefined }
 
@@ -1161,7 +1216,8 @@ export class MysqlDriverSession implements DriverSession {
         )
         const rows = res.rows ?? []
         if (plan.how === 'before' || plan.how === 'end') rows.reverse()
-        sql = `${baseSql}${terms.length ? `\nORDER BY ${orderByClause(terms, 'mysql')}` : ''}\nLIMIT ${size} OFFSET ${offset}`
+        allSql = `${baseSql}${terms.length ? `\nORDER BY ${orderByClause(terms, 'mysql')}` : ''}`
+        sql = `${allSql}\nLIMIT ${size} OFFSET ${offset}`
         paging = { key: keyset ? key : [], how: plan.how, sort: sort ?? undefined }
         if (keyset) {
           const valuesOf = (row: Record<string, unknown>): OrderValues =>
@@ -1206,8 +1262,8 @@ export class MysqlDriverSession implements DriverSession {
     const rows: ResultRow[] = (res.rows ?? []).map((r, i) => ({ ...plainRow(r, fields), __rowId: offset + i + 1 }))
     const totalRows = counted.total
     const hasMore = totalRows !== undefined && !counted.estimated ? offset + rows.length < totalRows : rows.length === size
-    // kept so the page can be exported
-    this.results.set(sessionId, { sql, columns, position: 0, fetched: rows.length, lastAccessAt: Date.now() })
+    // kept so the page, or the whole table, can be exported
+    this.results.set(sessionId, { sql, allSql, columns, position: 0, fetched: rows.length, lastAccessAt: Date.now() })
     return {
       kind: 'SELECT',
       sql,
@@ -1261,9 +1317,10 @@ export class MysqlDriverSession implements DriverSession {
   // Export
   // -------------------------------------------------------------------------
 
-  async exportResult(req: ExportRequest): Promise<ExportResult> {
+  async exportResult(req: ExportRequest, hooks: ExportHooks = {}): Promise<ExportResult> {
     const r = this.results.get(req.sessionId)
-    if (!r) {
+    const sql = req.scope === 'all' ? r?.allSql : r?.sql
+    if (!r || !sql) {
       throw new DatabaseError({ message: 'Result set expired — run the query again before exporting.', code: 'EFORGE_SESSION_GONE' })
     }
     const asText = req.format !== 'json'
@@ -1274,7 +1331,7 @@ export class MysqlDriverSession implements DriverSession {
         ? r.memory.map((row) => ({ ...row, ...Object.fromEntries(json.map((k) => [k, row[k] == null ? null : JSON.stringify(row[k])])) }))
         : r.memory
       let at = 0
-      return streamExport(
+      const res = await streamExport(
         {
           columns: r.columns,
           fetchNextPage: async (max) => {
@@ -1283,25 +1340,84 @@ export class MysqlDriverSession implements DriverSession {
             return { rows: page, hasMore: at < rows.length }
           }
         },
-        req
+        req,
+        hooks
       )
+      return r.missing ? { ...res, missingRows: r.missing } : res
     }
-    // the full result, read again from the start on a connection of its own
-    const { stream, lease } = await this.startStream(r.sql, asText)
-    const fields = stream.fields ?? []
+    return this.exportStream(sql, req, hooks)
+  }
+
+  /**
+   * The full result, read again from the start: on a connection of its own, or
+   * in the user's open transaction, where its uncommitted rows are. A stream
+   * keeps its connection busy, so the transaction's other statements wait
+   * (checkout). One SELECT is one snapshot.
+   */
+  private async exportStream(sql: string, req: ExportRequest, hooks: ExportHooks): Promise<ExportResult> {
+    while (this.txnExport) await this.afterExport()
+    let done = (): void => undefined
+    const txn = this.txnLease
+    if (txn) {
+      this.txnExport = new Promise<void>((resolve) => {
+        done = () => {
+          this.txnExport = null
+          resolve()
+        }
+      })
+    }
+    let lease: Lease | undefined
+    let stream: RowStream | undefined
+    let killing: Promise<unknown> | undefined
+    const interrupt = (): void => {
+      if (stream && !stream.ended && !killing) killing = this.kill(lease?.conn.threadId ?? 0).catch(() => undefined)
+      // a connection of its own is closed anyway: don't wait for the server
+      if (!txn) stream?.abandon(exportStopped())
+    }
+    hooks.signal?.addEventListener('abort', interrupt, { once: true })
+    // the connection is closed under it: nothing more will arrive
+    const closed = (): void => stream?.abandon(new DatabaseError({ message: 'The connection was closed.' }))
+    this.exportStops.add(closed)
     try {
-      return await streamExport(
+      lease = txn ?? (await this.checkout())
+      // statements sent earlier in the transaction end first: Stop must not hit one of them
+      if (txn) await run(lease.conn, 'DO 0')
+      if (hooks.signal?.aborted) throw exportStopped()
+      stream = new RowStream(lease.conn, sql, req.format !== 'json')
+      await stream.start()
+      const fields = stream.fields ?? []
+      const columns = columnsOf(fields)
+      const reading = stream
+      const res = await streamExport(
         {
-          columns: r.columns,
+          columns,
           fetchNextPage: async (max) => {
-            const raw = await stream.take(max)
-            return { rows: raw.map((row) => plainRow(row, fields)), hasMore: !stream.exhausted }
+            const raw = await reading.take(max)
+            return { rows: raw.map((row) => plainRow(row, fields)), hasMore: !reading.exhausted }
           }
         },
-        req
+        req,
+        hooks
       )
+      return txn ? { ...res, inTransaction: true } : res
+    } catch (err) {
+      if (txn && stream) {
+        // what is left of the result must be out of the way before the next statement
+        interrupt()
+        await killing
+        await stream.drain()
+        const e = stream.error
+        if (e && isFatal(e)) this.dropTxn(true)
+        else if (e) await this.noticeTxnEnd(txn.conn, e, 'SELECT', Boolean(killing), sql)
+      }
+      if (hooks.signal?.aborted) throw exportStopped()
+      throw err instanceof DatabaseError ? err : new DatabaseError(toMysqlError(err, sql))
     } finally {
-      lease.release(true)
+      hooks.signal?.removeEventListener('abort', interrupt)
+      this.exportStops.delete(closed)
+      await killing
+      if (!txn) lease?.release(true)
+      done()
     }
   }
 
@@ -1664,7 +1780,7 @@ export class MysqlDriverSession implements DriverSession {
       await q.rows('SET SESSION information_schema_stats_expiry = 0').catch(() => undefined)
       return await fn(c, q)
     } finally {
-      c.destroy()
+      hangUp(c)
     }
   }
 
@@ -1869,6 +1985,7 @@ export class MysqlDriverSession implements DriverSession {
     // stop what runs, then close every connection: the server rolls back what was open
     const running = [...this.inFlight.values()].filter((f) => f.threadId)
     await Promise.all(running.map((f) => within(this.kill(f.threadId), DISPOSE_TIMEOUT_MS)))
+    for (const stop of [...this.exportStops]) stop()
     for (const lease of [...this.leases]) lease.release(true)
     this.txnLease = null
     this.txnStartedAt = null
@@ -1945,6 +2062,16 @@ function runPrepared(c: PoolConnection, sql: string, params: unknown[]): Promise
 }
 
 /** one statement; a CALL's last result set is the one shown */
+/**
+ * Closes a connection at once. mysql2's destroy() only says goodbye: with part
+ * of a result still unread, the server would go on trying to send it, and keep
+ * the table locked against changes.
+ */
+function hangUp(c: PoolConnection): void {
+  c.destroy()
+  ;(c as unknown as { stream?: { destroy(): void } }).stream?.destroy()
+}
+
 function run(c: PoolConnection, sql: string, params?: unknown[]): Promise<RunResult> {
   return new Promise((resolve, reject) => {
     // mysql2 fills ? on the client and would also fill one inside a literal or

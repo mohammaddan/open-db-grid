@@ -186,6 +186,10 @@ export interface ExportRequest {
   sessionId: string
   format: ExportFormat
   filePath: string
+  /** caller-chosen id: progress events and Stop refer to it */
+  exportId?: string
+  /** a table tab's result: the page it shows (default), or every row with its filters and sort */
+  scope?: 'page' | 'all'
   /** null = all rows decoded from streamed pages */
   options?: {
     includeHeader?: boolean
@@ -198,6 +202,15 @@ export interface ExportResult {
   rows: number
   bytes: number
   durationMs: number
+  /** read in the user's open transaction: uncommitted changes are in the file */
+  inTransaction?: boolean
+  /** rows of the result that are not in the file (too many to hold in a transaction) */
+  missingRows?: number
+}
+
+export interface ExportProgress {
+  exportId: string
+  rows: number
 }
 
 export interface ExplainResult {

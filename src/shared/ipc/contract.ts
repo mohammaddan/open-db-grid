@@ -4,7 +4,7 @@ import type { DbConnection, ConnectionGroup, ConnectionSaveRequest, ConnectionTe
 import type { AppSettings, SettingsPatch } from '../models/settings'
 import type { UpdateState } from '../models/updates'
 import type { ImportFile, ImportPreview, ImportPreviewRequest, ImportProgress, ImportRequest, ImportResult } from '../models/importData'
-import type { ExecuteRequest, ExecuteResult, ExplainRequest, ExplainResult, QueryPage, QueryErrorInfo, CancelResult, ExportRequest, ExportResult, RelationForeignKey } from '../models/result'
+import type { ExecuteRequest, ExecuteResult, ExplainRequest, ExplainResult, QueryPage, QueryErrorInfo, CancelResult, ExportRequest, ExportResult, ExportProgress, RelationForeignKey } from '../models/result'
 import type {
   ExplorerNode,
   ExplorerChildrenRequest,
@@ -90,6 +90,8 @@ export interface RendererApi {
     /** waits for the background count of a result (undefined when it timed out) */
     totalRows: (connectionId: string, sessionId: string) => Promise<number | undefined>
     exportResult: (req: ExportRequest) => Promise<ExportResult>
+    cancelExport: (exportId: string) => Promise<void>
+    onExportProgress: (callback: (p: ExportProgress) => void) => () => void
     saveEdits: (
       connectionId: string,
       plan: SafeEditPlan,

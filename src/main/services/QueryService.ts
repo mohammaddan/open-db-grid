@@ -10,6 +10,7 @@ import type {
   CancelResult,
   ExportRequest,
   ExportResult,
+  ExportProgress,
   QueryErrorInfo
 } from '@shared/models/result'
 import type { SafeEditPlan, RowChanges, SaveEditsResult } from '@shared/models/explorer'
@@ -23,9 +24,13 @@ import { DatabaseError, toQueryErrorInfo } from '@main/database/errors'
 import { dialectOfEngine } from '@shared/sql/dialect'
 
 export class QueryService {
+  /** running exports, for Stop */
+  private readonly exports = new Map<string, AbortController>()
+
   constructor(
     private readonly connections: ConnectionService,
-    private readonly history: HistoryService
+    private readonly history: HistoryService,
+    private readonly onExportProgress: (p: ExportProgress) => void = () => undefined
   ) {}
 
   async execute(req: ExecuteRequest): Promise<ExecuteResult> {
@@ -164,8 +169,24 @@ export class QueryService {
   }
 
   async exportResult(req: ExportRequest): Promise<ExportResult> {
-    const s = await this.connections.ensureSession(req.connectionId)
-    return s.exportResult(req)
+    const id = req.exportId
+    const stop = new AbortController()
+    if (id) this.exports.set(id, stop)
+    try {
+      const s = await this.connections.ensureSession(req.connectionId)
+      return await s.exportResult(req, {
+        signal: stop.signal,
+        onProgress: (rows) => {
+          if (id) this.onExportProgress({ exportId: id, rows })
+        }
+      })
+    } finally {
+      if (id) this.exports.delete(id)
+    }
+  }
+
+  cancelExport(exportId: string): void {
+    this.exports.get(exportId)?.abort()
   }
 
   async saveEdits(

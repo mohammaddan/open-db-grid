@@ -17,7 +17,7 @@ import { homedir } from 'node:os'
 import { isAbsolute, join } from 'node:path'
 import type { DriverSession } from './DatabaseDriver'
 import { DatabaseError } from './errors'
-import { streamExport } from './postgresExport'
+import { exportStopped, streamExport, type ExportHooks } from './postgresExport'
 import { mapResultKind } from './postgresHelpers'
 import { SqliteRowError, importIntoSqlite } from './sqliteImport'
 import type { CopyFileInput } from './postgresImport'
@@ -138,6 +138,8 @@ interface ImportJob {
 
 interface ResultSession {
   sql: string
+  /** a table tab: every row with its filters and sort, not only the page */
+  allSql?: string
   columns: QueryColumn[]
   /** rows read so far that are still kept: buffer[0] is row `from` */
   buffer: ResultRow[]
@@ -761,7 +763,7 @@ export class SqliteDriverSession implements DriverSession {
     const count = (): Promise<{ total?: number; estimated: boolean }> => this.browseRowCount(schema, table, baseSql, filtered, page > 1)
     const endCount = toEnd ? await count() : undefined
 
-    const loadPage = (): Promise<{ res: WorkerRows; sql: string; paging: BrowsePaging; foreignKeys: ForeignKeyRef[] }> =>
+    const loadPage = (): Promise<{ res: WorkerRows; sql: string; allSql: string; paging: BrowsePaging; foreignKeys: ForeignKeyRef[] }> =>
       this.read(async (c) => {
         const info = await this.table(c, schema, table)
         const known = new Map(info.columns.map((x) => [x.name, x]))
@@ -822,18 +824,19 @@ export class SqliteDriverSession implements DriverSession {
           res.rows = res.rows.map((row) => row.slice(0, at))
         }
         const foreignKeys = info.kind === 'table' ? await sqliteForeignKeys(c, schema, table).catch(() => []) : []
-        const sql = `SELECT ${list} ${from}${where ? `\nWHERE ${where}` : ''}${orderSql(terms)}\nLIMIT ${size} OFFSET ${offset}`
-        return { res, sql, paging, foreignKeys }
+        const allSql = `SELECT ${list} ${from}${where ? `\nWHERE ${where}` : ''}${orderSql(terms)}`
+        const sql = `${allSql}\nLIMIT ${size} OFFSET ${offset}`
+        return { res, sql, allSql, paging, foreignKeys }
       })
 
-    const [{ res, sql, paging, foreignKeys }, counted] = await Promise.all([loadPage(), endCount ?? count()])
+    const [{ res, sql, allSql, paging, foreignKeys }, counted] = await Promise.all([loadPage(), endCount ?? count()])
     const columns = this.columnsOf(res.columns)
     const rows = rowsOf(res, columns, offset)
     const totalRows = counted.total
     const hasMore = totalRows !== undefined && !counted.estimated ? offset + rows.length < totalRows : rows.length === size
     const sessionId = randomUUID()
-    // kept so the page can be exported
-    this.results.set(sessionId, { sql, columns, buffer: [], from: 0, fetched: rows.length, lastAccessAt: Date.now() })
+    // kept so the page, or the whole table, can be exported
+    this.results.set(sessionId, { sql, allSql, columns, buffer: [], from: 0, fetched: rows.length, lastAccessAt: Date.now() })
     this.trimResults()
     return {
       kind: 'SELECT',
@@ -885,37 +888,55 @@ export class SqliteDriverSession implements DriverSession {
   // Export
   // -------------------------------------------------------------------------
 
-  async exportResult(req: ExportRequest): Promise<ExportResult> {
+  async exportResult(req: ExportRequest, hooks: ExportHooks = {}): Promise<ExportResult> {
     const r = this.results.get(req.sessionId)
-    if (!r) {
+    const sql = req.scope === 'all' ? r?.allSql : r?.sql
+    if (!r || !sql) {
       throw new DatabaseError({ message: 'Result set expired — run the query again before exporting.', code: 'EFORGE_SESSION_GONE' })
     }
-    // the full result, read from the start: by a process of its own, so nothing else waits for it
+    // the full result, read from the start: by a process of its own, so nothing
+    // else waits for it; in the user's transaction by the process that has it
     await this.recovering
     const own = this.onSession || this.disposed ? null : new SqliteProcess(this.file, true, READER_BUSY_TIMEOUT_MS)
+    const key = `export:${randomUUID()}`
+    const stop = (): void => {
+      if (own) own.stop(key)
+      // never by ending the process: the user's transaction lives in it
+      else this.session.remove(key)
+    }
+    hooks.signal?.addEventListener('abort', stop, { once: true })
     if (own) this.helpers.add(own)
     this.exporting++
     try {
-      return await (own ?? this.session).run(async (c) => {
-        await c.ask({ op: 'cursor-open', sql: r.sql })
-        try {
-          return await streamExport(
-            {
-              columns: r.columns,
-              fetchNextPage: async (max) => {
-                const got = await c.ask<{ rows: SqliteValue[][]; more: boolean }>({ op: 'cursor-next', rows: max })
-                return { rows: got.rows.map((row) => rowObject(row, r.columns)), hasMore: got.more }
-              }
-            },
-            req
-          )
-        } finally {
-          await c.ask({ op: 'cursor-close' }).catch(() => undefined)
-        }
-      })
+      return await (own ?? this.session).run(
+        async (c) => {
+          if (hooks.signal?.aborted) throw exportStopped()
+          const inTransaction = c.inTxn
+          const columns = this.columnsOf(await c.ask<WorkerColumn[]>({ op: 'cursor-open', sql }))
+          try {
+            const res = await streamExport(
+              {
+                columns,
+                fetchNextPage: async (max) => {
+                  const got = await c.ask<{ rows: SqliteValue[][]; more: boolean }>({ op: 'cursor-next', rows: max })
+                  return { rows: got.rows.map((row) => rowObject(row, columns)), hasMore: got.more }
+                }
+              },
+              req,
+              hooks
+            )
+            return inTransaction ? { ...res, inTransaction } : res
+          } finally {
+            await c.ask({ op: 'cursor-close' }).catch(() => undefined)
+          }
+        },
+        { key }
+      )
     } catch (err) {
-      throw this.toError(err)
+      const lostTxn = err instanceof SqliteStopped && err.hadTxn
+      throw hooks.signal?.aborted && !lostTxn ? exportStopped() : this.toError(err)
     } finally {
+      hooks.signal?.removeEventListener('abort', stop)
       this.exporting--
       if (own) this.helpers.delete(own)
       await own?.close()

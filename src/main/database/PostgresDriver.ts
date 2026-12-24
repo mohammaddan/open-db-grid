@@ -64,7 +64,7 @@ import {
   foreignKeysForTable,
   foreignKeysForRelations
 } from './metadata'
-import { streamExport } from './postgresExport'
+import { exportStopped, streamExport, type ExportHooks } from './postgresExport'
 import { cancelRunningQuery } from './postgresCancel'
 import { copyFileIntoTable, type CopyFileInput } from './postgresImport'
 import { loadTableDesign } from './postgresDesign'
@@ -152,6 +152,8 @@ interface CursorSession {
 
 interface ClosedSession {
   sql: string
+  /** a table tab: every row with its filters and sort, not only the page */
+  allSql?: string
   columns: QueryColumn[]
   /** rows handed out so far: "load more" continues from here after an eviction */
   fetched?: number
@@ -240,6 +242,10 @@ export class PostgresDriverSession implements DriverSession {
   /** every connection currently taken from the pool, so disconnecting can close them */
   private leases = new Set<Lease>()
   private txnLease: Lease | null = null
+  /** an export is reading in the user's transaction: its other statements wait */
+  private txnExport: Promise<void> | null = null
+  /** statements waiting for that, by run key: how Stop takes them out */
+  private readonly waiting = new Map<string, () => void>()
   /** a BEGIN on its way: a second one must not take another connection */
   private beginning = false
   private txnStartedAt: number | null = null
@@ -321,8 +327,23 @@ export class PostgresDriverSession implements DriverSession {
     return this.txnLease?.client ?? null
   }
 
+  /** waits for an export in the user's transaction; Stop (by `key`) takes a waiting statement out */
+  private async afterExport(key?: string): Promise<void> {
+    while (this.txnExport) {
+      const stopped = new Promise<never>((_, reject) => {
+        if (key) this.waiting.set(key, () => reject(new DatabaseError({ message: 'Query cancelled.', code: '57014', sqlState: '57014' })))
+      })
+      try {
+        await Promise.race([this.txnExport, stopped])
+      } finally {
+        if (key) this.waiting.delete(key)
+      }
+    }
+  }
+
   /** the user transaction's connection when one is open, a pooled one otherwise */
-  private async checkout(): Promise<Lease> {
+  private async checkout(key?: string): Promise<Lease> {
+    while (this.txnExport) await this.afterExport(key)
     if (this.txnLease) return { client: this.txnLease.client, owned: false, release: () => undefined }
     return this.takePooled()
   }
@@ -441,7 +462,7 @@ export class PostgresDriverSession implements DriverSession {
     sessionKey?: string
   ): Promise<ExecuteResult> {
     const runKey = sessionKey ?? randomUUID()
-    const lease = await this.checkout()
+    const lease = await this.checkout(runKey)
     const client = lease.client
     this.inFlight.set(runKey, client)
     try {
@@ -744,6 +765,11 @@ export class PostgresDriverSession implements DriverSession {
   // -------------------------------------------------------------------------
 
   async cancel(sessionId: string): Promise<CancelResult> {
+    const leave = this.waiting.get(sessionId)
+    if (leave) {
+      leave()
+      return { canceled: true, message: 'The query was waiting and will not run.' }
+    }
     const client = this.inFlight.get(sessionId)
     if (!client) return { canceled: false, message: 'No running query for this session.' }
     try {
@@ -799,10 +825,10 @@ export class PostgresDriverSession implements DriverSession {
     }
   }
 
-  async exportResult(req: ExportRequest): Promise<ExportResult> {
+  async exportResult(req: ExportRequest, hooks: ExportHooks = {}): Promise<ExportResult> {
     const session = this.cursors.get(req.sessionId)
     const closed = this.closedSessions.get(req.sessionId)
-    const sql = session?.sql ?? closed?.sql
+    const sql = req.scope === 'all' ? closed?.allSql : (session?.sql ?? closed?.sql)
     const columns = session?.columns ?? closed?.columns
     if (!sql || !columns) {
       throw new DatabaseError({
@@ -810,33 +836,125 @@ export class PostgresDriverSession implements DriverSession {
         code: 'EFORGE_SESSION_GONE'
       })
     }
-    // Export always streams the FULL result from a fresh snapshot cursor —
-    // the live cursor may already be partially consumed by interactive paging
-    // (or auto-closed when the result fit the first page). Reopening from the
-    // stored SQL guarantees the exported file contains every row.
+    // Always the FULL result, from a cursor of its own: the one on screen may
+    // already be partly read. One cursor is one snapshot, so changes made
+    // meanwhile neither repeat nor skip rows.
+    while (this.txnExport) await this.afterExport()
+    return this.txnLease ? this.exportInTxn(this.txnLease, sql, columns, req, hooks) : this.exportAlone(sql, columns, req, hooks)
+  }
+
+  private exportPage(res: import('pg').QueryResult, max: number): { rows: Record<string, unknown>[]; hasMore: boolean; columns: QueryColumn[] } {
+    return { rows: res.rows as Record<string, unknown>[], hasMore: res.rows.length === max, columns: this.columnsFromRes(res) }
+  }
+
+  /** on a connection of its own */
+  private async exportAlone(sql: string, columns: QueryColumn[], req: ExportRequest, hooks: ExportHooks): Promise<ExportResult> {
     const lease = await this.takePooled()
     const client = lease.client
-    const cursorName = `exp_${req.sessionId.replace(/-/g, '')}`
+    const cursor = `exp_${randomUUID().replace(/-/g, '')}`
+    let cancelling: Promise<unknown> | undefined
+    const stop = (): void => {
+      cancelling = this.cancelOn(client).catch(() => undefined)
+    }
     try {
+      if (hooks.signal?.aborted) throw exportStopped()
+      hooks.signal?.addEventListener('abort', stop, { once: true })
       await client.query('BEGIN READ ONLY')
-      await client.query(`DECLARE "${cursorName}" NO SCROLL CURSOR FOR ${sql}`)
+      await client.query(`DECLARE "${cursor}" NO SCROLL CURSOR FOR ${sql}`)
       return await streamExport(
         {
           columns,
-          fetchNextPage: async (maxRows) => {
-            const text = `FETCH FORWARD ${maxRows} FROM "${cursorName}"`
-            const res = await client.query(req.format === 'json' ? text : { text, types: SERVER_TEXT_TYPES })
-            const rows = res.rows as unknown as Record<string, unknown>[]
-            return { rows, hasMore: rows.length === maxRows }
+          fetchNextPage: async (max) => {
+            const text = `FETCH FORWARD ${max} FROM "${cursor}"`
+            return this.exportPage(await client.query(req.format === 'json' ? text : { text, types: SERVER_TEXT_TYPES }), max)
           }
         },
-        req
+        req,
+        hooks
       )
+    } catch (err) {
+      throw hooks.signal?.aborted ? exportStopped() : err
     } finally {
-      await this.rollbackAndRelease(lease)
+      hooks.signal?.removeEventListener('abort', stop)
+      if (cancelling) {
+        // a late cancel must not reach the connection's next query
+        await cancelling
+        lease.release(true)
+      } else await this.rollbackAndRelease(lease)
     }
   }
-// -------------------------------------------------------------------------
+
+  /**
+   * In the user's open transaction, on its connection: only there are its
+   * uncommitted rows, and another connection could wait for its locks. Every
+   * read is in a savepoint that is always rolled back, so an error doesn't
+   * break the transaction and a query can't change anything (cursors survive
+   * that, and keep their place). Other statements wait meanwhile (checkout).
+   */
+  private async exportInTxn(lease: Lease, sql: string, columns: QueryColumn[], req: ExportRequest, hooks: ExportHooks): Promise<ExportResult> {
+    let done = (): void => undefined
+    this.txnExport = new Promise<void>((resolve) => {
+      done = () => {
+        this.txnExport = null
+        resolve()
+      }
+    })
+    const client = lease.client
+    const cursor = `exp_${randomUUID().replace(/-/g, '')}`
+    const undo = async (): Promise<void> => {
+      await client.query('ROLLBACK TO SAVEPOINT odg_export; RELEASE SAVEPOINT odg_export').catch(() => undefined)
+    }
+    let reading = false
+    let cancelling: Promise<unknown> | undefined
+    const stop = (): void => {
+      if (reading) cancelling = this.cancelOn(client).catch(() => undefined)
+    }
+    let declared = false
+    hooks.signal?.addEventListener('abort', stop, { once: true })
+    try {
+      if (hooks.signal?.aborted) throw exportStopped()
+      try {
+        await client.query(`SAVEPOINT odg_export; DECLARE "${cursor}" NO SCROLL CURSOR FOR ${sql}\n; RELEASE SAVEPOINT odg_export`)
+        declared = true
+      } catch (err) {
+        await undo()
+        throw err
+      }
+      const res = await streamExport(
+        {
+          columns,
+          fetchNextPage: async (max) => {
+            const text =
+              `SAVEPOINT odg_export; SET LOCAL transaction_read_only = on; FETCH FORWARD ${max} FROM "${cursor}"; ` +
+              'ROLLBACK TO SAVEPOINT odg_export; RELEASE SAVEPOINT odg_export'
+            reading = true
+            try {
+              const all = (await client.query(req.format === 'json' ? text : { text, types: SERVER_TEXT_TYPES })) as unknown as import('pg').QueryResult[]
+              return this.exportPage(all[2], max)
+            } catch (err) {
+              await cancelling
+              await undo()
+              throw err
+            } finally {
+              reading = false
+            }
+          }
+        },
+        req,
+        hooks
+      )
+      return { ...res, inTransaction: true }
+    } catch (err) {
+      throw hooks.signal?.aborted ? exportStopped() : err
+    } finally {
+      hooks.signal?.removeEventListener('abort', stop)
+      await cancelling
+      if (declared) await client.query(`CLOSE "${cursor}"`).catch(() => undefined)
+      done()
+    }
+  }
+
+  // -------------------------------------------------------------------------
   // Cursor sessions (paged SELECT results)
   // -------------------------------------------------------------------------
 
@@ -851,7 +969,7 @@ export class PostgresDriverSession implements DriverSession {
     await this.closeSession(sessionId)
     // a new result cursor never takes the pool's last free connections
     if (!this.txnClient) await this.evictCursors()
-    const lease = await this.checkout()
+    const lease = await this.checkout(sessionId)
     const client = lease.client
     const cursorName = `cur_${sessionId.replace(/-/g, '')}`
     const declare = `DECLARE "${cursorName}" SCROLL CURSOR FOR `
@@ -1192,6 +1310,7 @@ export class PostgresDriverSession implements DriverSession {
 
   /** Ends the user transaction with `sql`; returns the server's command tag. */
   private async endTxn(sql: string): Promise<string | undefined> {
+    while (this.txnExport) await this.afterExport()
     if (!this.txnLease) throw new DatabaseError({ message: 'No transaction is open.' })
     const lease = this.txnLease
     this.txnLease = null
@@ -1666,6 +1785,7 @@ async tableColumns(schema: string, table: string): Promise<TableColumnMeta[]> {
     let sort = options?.sort ?? null
     const filtered = (filters ?? []).some((f) => f.enabled)
     const sessionId = randomUUID()
+    let allSql = baseSql
     let sql = `${baseSql}\nLIMIT ${size} OFFSET ${offset}`
     let paging: BrowsePaging = { key: [], how: page > 1 ? 'offset' : 'start', sort: sort ?? undefined }
 
@@ -1737,7 +1857,8 @@ async tableColumns(schema: string, table: string): Promise<TableColumnMeta[]> {
         )
         if (plan.how === 'before' || plan.how === 'end') res.rows.reverse()
         // the page as one plain query, for export and the SQL shown
-        sql = `${baseSql}${terms.length ? `\nORDER BY ${orderByClause(terms)}` : ''}\nLIMIT ${size} OFFSET ${offset}`
+        allSql = `${baseSql}${terms.length ? `\nORDER BY ${orderByClause(terms)}` : ''}`
+        sql = `${allSql}\nLIMIT ${size} OFFSET ${offset}`
         paging = { key: keyset ? key : [], how: plan.how, sort: sort ?? undefined }
         if (keyset) {
           const valuesOf = (row: Record<string, unknown>): OrderValues =>
@@ -1786,7 +1907,7 @@ async tableColumns(schema: string, table: string): Promise<TableColumnMeta[]> {
         ? offset + rows.length < totalRows
         : rows.length === size
     // keep the page's SQL so the result can still be exported
-    this.closedSessions.set(sessionId, { sql, columns })
+    this.closedSessions.set(sessionId, { sql, allSql, columns })
     return {
       kind: 'SELECT',
       sql,

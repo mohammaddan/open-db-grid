@@ -20,15 +20,16 @@ export interface ContextMenuState {
 
 export function useContextMenu(): {
   menu: ContextMenuState | null
-  open: (e: React.MouseEvent, items: ContextMenuItem[]) => void
+  /** `at`: where to open instead of at the pointer (a keyboard click has none) */
+  open: (e: React.MouseEvent, items: ContextMenuItem[], at?: { x: number; y: number }) => void
   close: () => void
 } {
   const [menu, setMenu] = useState<ContextMenuState | null>(null)
 
-  const open = useCallback((e: React.MouseEvent, items: ContextMenuItem[]) => {
+  const open = useCallback((e: React.MouseEvent, items: ContextMenuItem[], at?: { x: number; y: number }) => {
     e.preventDefault()
     e.stopPropagation()
-    setMenu({ x: e.clientX, y: e.clientY, items })
+    setMenu({ x: at?.x ?? e.clientX, y: at?.y ?? e.clientY, items })
   }, [])
 
   const close = useCallback(() => setMenu(null), [])
