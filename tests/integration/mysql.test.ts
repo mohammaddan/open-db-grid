@@ -8,6 +8,7 @@ import { join } from 'node:path'
 import type { Connection } from 'mysql2/promise'
 import { mysqlAvailable, adminConnection, connectMysql } from './mysqlHelpers'
 import type { DriverSession } from '@main/database/DatabaseDriver'
+import { isLoopbackHost, toMysqlError } from '@main/database/MysqlDriver'
 import type { BrowseOptions } from '@shared/models/explorer'
 import type { ExecuteResult } from '@shared/models/result'
 import type { PageBounds } from '@shared/sql/keyset'
@@ -78,6 +79,20 @@ afterAll(async () => {
 const run = hasMysql ? describe : describe.skip
 
 run('MySQL connection and explorer', () => {
+  it('logs in without TLS when the server has not cached the password', async () => {
+    // as after a server restart; a cached password would hide the problem
+    await admin.query('FLUSH PRIVILEGES')
+    const fresh = await connectMysql()
+    await fresh.dispose()
+  })
+
+  it('accepts a login key without TLS from this machine only', () => {
+    for (const h of ['localhost', '127.0.0.1', '127.0.1.1', '::1', '[::1]']) expect(isLoopbackHost(h)).toBe(true)
+    for (const h of ['db.example.com', '10.0.0.5', '127.0.0.1.example.com', 'localhost.example.com']) expect(isLoopbackHost(h)).toBe(false)
+    const info = toMysqlError(Object.assign(new Error('Server requested authentication'), { code: 'PUBLIC_KEY_RETRIEVAL_NOT_ALLOWED' }))
+    expect(info.message).toContain('Set SSL mode to "require"')
+  })
+
   it('reports the server version', async () => {
     const p = await session.probe()
     expect(p.ok).toBe(true)

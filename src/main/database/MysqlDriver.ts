@@ -341,6 +341,9 @@ export class MysqlDriverSession implements DriverSession {
       maxIdle: Math.max(2, conn.config.poolSize),
       idleTimeout: 60_000,
       ssl: mysqlSsl(conn.config.ssl.mode),
+      // MySQL 8's default login asks for the server's key when there is no TLS
+      // and the password is not cached yet (after a restart, say)
+      allowPublicKeyRetrieval: isLoopbackHost(conn.config.host),
       // values as the server prints them: dates without a time zone shift,
       // big integers and decimals without losing digits
       dateStrings: true,
@@ -1690,6 +1693,17 @@ export class MysqlDriverSession implements DriverSession {
 // Helpers
 // ---------------------------------------------------------------------------
 
+/**
+ * The database runs on the machine that connects to it (this one, or the far
+ * end of the SSH tunnel). Only then is it safe to accept the server's login key
+ * without TLS: over a network, someone in between could send their own key and
+ * read the password.
+ */
+export function isLoopbackHost(host: string): boolean {
+  const h = host.trim().toLowerCase().replace(/^\[|\]$/g, '')
+  return h === 'localhost' || h === '::1' || /^127(\.\d{1,3}){3}$/.test(h)
+}
+
 function mysqlSsl(mode: SslMode): PoolOptions['ssl'] {
   switch (mode) {
     case 'disable':
@@ -1899,6 +1913,13 @@ export function toMysqlError(err: unknown, sql?: string, cancelled = false): Que
       code: String(e.errno),
       detail: `MySQL error ${e.errno}${e.code ? ` (${e.code})` : ''}`,
       position: sql ? errorPosition(sql, text) : undefined
+    }
+  }
+  if (e?.code === 'PUBLIC_KEY_RETRIEVAL_NOT_ALLOWED') {
+    return {
+      message:
+        'This MySQL server needs an encrypted connection to log in safely. Set SSL mode to "require" for this connection (and turn on TLS on the server if it is off).',
+      code: e.code
     }
   }
   if (e?.code === 'ECONNREFUSED' || e?.code === 'ETIMEDOUT' || e?.code === 'ENOTFOUND') {

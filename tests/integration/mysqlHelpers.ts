@@ -23,7 +23,7 @@ let availability: Promise<boolean> | null = null
 export function mysqlAvailable(): Promise<boolean> {
   availability ??= (async () => {
     try {
-      const c = await mysql.createConnection({ ...MY, connectTimeout: 3000 })
+      const c = await mysql.createConnection({ ...MY, connectTimeout: 3000, allowPublicKeyRetrieval: true })
       await c.end()
       return true
     } catch (err) {
@@ -39,7 +39,8 @@ export function mysqlAvailable(): Promise<boolean> {
 
 /** a plain connection for setting up and checking, outside the app's driver */
 export function adminConnection(): Promise<mysql.Connection> {
-  return mysql.createConnection({ ...MY, multipleStatements: true, supportBigNumbers: true, bigNumberStrings: true, dateStrings: true })
+  // a fresh server has not cached the password: without TLS the login needs its key
+  return mysql.createConnection({ ...MY, allowPublicKeyRetrieval: true, multipleStatements: true, supportBigNumbers: true, bigNumberStrings: true, dateStrings: true })
 }
 
 export function makeMysqlConnection(overrides: Partial<DbConnection> = {}): DbConnection {
