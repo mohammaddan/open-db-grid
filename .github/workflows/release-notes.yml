@@ -1,0 +1,39 @@
+name: Release Notes
+
+# keeps the pages of published releases the same as CHANGELOG.md
+on:
+  push:
+    branches: [main]
+    paths:
+      - CHANGELOG.md
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+concurrency: release-notes
+
+jobs:
+  sync:
+    name: Update release pages from CHANGELOG.md
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+      - name: Update pages that differ
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          set -euo pipefail
+          # a version that is not published yet gets its notes from the release build
+          gh release list --limit 1000 --json tagName --jq '.[].tagName' > tags.txt
+          failed=0
+          while read -r tag; do
+            if ! node scripts/release-notes.mjs "$tag" > notes.md; then failed=1; continue; fi
+            gh release view "$tag" --json body --jq .body | tr -d '\r' > now.md
+            if [ "$(cat notes.md)" = "$(cat now.md)" ]; then continue; fi
+            gh release edit "$tag" --notes-file notes.md
+          done < tags.txt
+          exit $failed

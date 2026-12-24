@@ -326,7 +326,8 @@ another program, a file may need a repair that only a read-write connection can 
 - **.deb** (`opendbgrid_<version>_amd64.deb`): `sudo apt install ./opendbgrid_<version>_amd64.deb`.
   The app tells you when a new version is out; install it the same way.
 
-Update checks can be turned off in **Settings → Updates**.
+Update checks can be turned off in **Settings → Updates**. What changed in each version is in
+[CHANGELOG.md](CHANGELOG.md) and on its release page.
 
 **From source:**
 
@@ -452,7 +453,7 @@ Hints in the toolbar, tooltips and command palette always show the keys in effec
 ## 9. Running the tests
 
 ```bash
-npm run test:unit                    # 379 unit tests (no external deps)
+npm run test:unit                    # 381 unit tests (no external deps)
 
 npm run db:up                        # dockerized PostgreSQL 16 on 127.0.0.1:54329
 npm run db:mysql:up                  # dockerized MySQL 8.4 on 127.0.0.1:33069

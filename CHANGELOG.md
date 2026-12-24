@@ -1,0 +1,242 @@
+# Changelog
+
+What changed in each version. The release pages on GitHub are filled from this file:
+every version needs its own `## [version] - date` section before it is tagged.
+
+## [0.31.0] - 2026-12-25
+
+### Added
+- **Table designer for SQLite:** create tables, and change columns, keys, checks, indexes and column order.
+- Changes SQLite can't make in place rebuild the table in one transaction. Row ids, the `AUTOINCREMENT` counter, indexes, triggers and rows in other tables that refer to it are kept.
+- Before a change is saved, the rows are counted and foreign keys, views and triggers are checked. A change that would break one is refused.
+
+### Good to know
+- A rebuild needs about as much free disk space as the table and can't run inside an open transaction. Run `ANALYZE` again afterwards.
+
+## [0.30.0] - 2026-12-24
+
+### Added
+- **Export the whole table** from a table tab, with its filters and sort, or only the page shown.
+- Exports show their progress and can be stopped. The file appears only when it is complete.
+- Inside an open transaction, exports include its uncommitted changes. Its other statements wait until the export ends.
+
+### Fixed
+- MySQL: closing a partly read result could keep its table locked against `ALTER` and `DROP`.
+
+## [0.29.0] - 2026-12-24
+
+### Fixed
+- **CSV and TSV exports import back unchanged:** NULL is an empty cell and empty text is `""`. A new setting writes the word NULL instead.
+- TSV files quote quotation marks and line breaks.
+- PostgreSQL arrays and `bytea`, and MySQL JSON, are exported in a form that reads back correctly.
+- The structure view no longer counts foreign keys twice.
+
+## [0.28.0] - 2026-12-24
+
+### Added
+- **File import for SQLite:** CSV, TSV, JSON and JSON Lines, all or nothing. Errors name the line of the file.
+- **Query plans for SQLite:** Explain shows a tree with full scans, sorts and temporary structures marked.
+
+## [0.27.0] - 2026-12-24
+
+### Added
+- **SQLite support:** open a SQLite file in the same explorer, editor and grid, with transactions, row editing, filters, paging and export.
+- Slow queries never freeze the window and can be stopped. Read-only connections open the file itself read-only.
+
+## [0.26.0] - 2026-12-24
+
+### Added
+- **Schema diff for MySQL:** compare two databases (tables, views, routines, triggers and events), pick the differences and apply them, with a report of what ran if a statement fails.
+
+## [0.25.0] - 2026-12-24
+
+### Added
+- **Table designer for MySQL:** every change goes into one `ALTER TABLE` where possible, so it is applied completely or not at all.
+
+### Fixed
+- MySQL login without TLS failed when the server had not cached the password. It now works for a database on this computer; elsewhere the app asks you to turn on TLS.
+
+### Good to know
+- 0.24.0 had no packages of its own. Its changes are first available here.
+
+## [0.24.0] - 2026-12-22
+
+### Added
+- **File import for MySQL:** CSV, TSV, JSON and JSON Lines in one transaction, with the file line in errors.
+- **Query plans for MySQL:** Explain and Explain Analyze as a tree, with sorts, temporary tables and table scans marked.
+
+## [0.23.0] - 2026-12-22
+
+### Added
+- **MySQL 8 support:** connections with SSL and SSH tunnels, explorer, structure view, editor with Stop, transactions, filters, paging, row editing and export.
+- Read-only MySQL connections are enforced by the server.
+
+## [0.22.0] - 2026-12-22
+
+### Added
+- **Stable paging in table tabs:** rows are ordered by the table's key, so none is repeated or skipped, and deep pages load as fast as the first.
+- Clicking a column header sorts the whole table on the server.
+
+## [0.21.0] - 2026-12-22
+
+### Added
+- **Production window tint:** a colored band and frame, and the word PRODUCTION, while the active tab runs on a production connection. Settings → Appearance can reduce it or turn it off.
+
+### Fixed
+- The toolbar was cut off at the smallest window width.
+
+## [0.20.0] - 2026-12-22
+
+### Added
+- **One transaction:** a switch next to Run All commits a whole script or nothing. `-- @block` lines split it into blocks that are undone on their own.
+
+## [0.19.0] - 2026-12-21
+
+### Added
+- **Schema diff:** compare two PostgreSQL schemas side by side and get the script that makes one match the other.
+
+### Changed
+- `ALTER TABLE … DROP COLUMN` counts as destructive in the editor's safety checks.
+
+### Fixed
+- Scripts with `BEGIN ATOMIC` bodies, or `$1` inside a `$$` body, are split correctly.
+
+## [0.18.0] - 2026-12-20
+
+### Added
+- **Table designer:** create and edit PostgreSQL tables (columns, keys, checks and indexes), review the SQL, then apply it in one transaction or open it in the editor.
+
+## [0.17.0] - 2026-12-19
+
+### Added
+- **Customizable keyboard shortcuts** in Settings → Shortcuts.
+
+### Fixed
+- Ctrl+F (Search Connections) never worked.
+- On AZERTY keyboards, Ctrl+Z could be read as Ctrl+W.
+
+## [0.16.3] - 2026-12-16
+
+### Fixed
+- Saved passwords were lost on exit on some desktops (niri, sway, Hyprland, i3).
+- A restored tab without its password retried the login in a loop until the server ran out of connections.
+
+## [0.16.2] - 2026-12-16
+
+### Fixed
+- Release builds failed on a slow test, so 0.14.0 to 0.16.1 had no packages of their own. Their changes are first available here: file import, query plans, faster results and the connection fixes below.
+
+## [0.16.1] - 2026-12-16
+
+### Fixed
+- Disconnecting, reconnecting or switching database left connections open until the server refused new ones.
+- A failed `SELECT` inside a transaction could roll the transaction back unnoticed.
+- Stop also works on a server with no free connections.
+
+## [0.16.0] - 2026-12-15
+
+### Added
+- **Query plans as a tree:** Explain and Explain Analyze mark slow steps, bad row estimates, wasteful scans and disk spills. Plans can be pasted from the clipboard too.
+
+## [0.15.0] - 2026-12-15
+
+### Added
+- **File import:** load CSV, TSV and JSON files into a table, with preview, column mapping, progress and Stop. Errors name the file line and column.
+
+## [0.14.0] - 2026-12-15
+
+### Fixed
+- Query results appear before their rows are counted.
+- Open results no longer use up all of a connection's slots.
+
+## [0.13.1] - 2026-12-15
+
+### Changed
+- Leftover names from before the rename to OpenDBGrid are gone. Open tabs and layouts are carried over.
+
+## [0.13.0] - 2026-12-15
+
+### Added
+- **AppImage packages that update themselves.** With the `.deb`, the app tells you when a new version is out.
+- Settings → Updates shows the version and turns automatic checks on or off.
+
+## [0.12.0] - 2026-12-15
+
+### Added
+- **Settings window** for the editor, results, formatting, safety and appearance. Changes apply at once.
+
+## [0.11.2] - 2026-12-15
+
+### Fixed
+- Opening several tables in a row could stall. Rows now show first, and counts follow in the background.
+- Large tables show an estimated row count (≈) instead of a slow exact one.
+
+## [0.11.1] - 2026-12-03
+
+### Added
+- JSON and long text open in an editor of their own, with formatting and validation.
+
+### Fixed
+- Dates and times keep the exact text PostgreSQL sent: no time zone shift, and microseconds are kept.
+- JSON arrays are saved as JSON.
+
+## [0.11.0] - 2026-12-03
+
+### Added
+- **Add and delete rows** in the result grid. All pending changes are saved in one transaction, or none.
+
+### Fixed
+- Cell editors no longer lose a value when you click away.
+
+## [0.10.0] - 2026-12-03
+
+### Changed
+- Every statement of a script is checked before it runs, not only the first. Production connections ask before any write.
+- Explain Analyze undoes what it ran.
+
+### Fixed
+- Errors name the failing statement and line, and mark it in the editor.
+- Confirming a dangerous statement no longer asks again and again.
+
+## [0.9.2] - 2026-12-02
+
+### Added
+- Loading indicators with elapsed time and Cancel while the app waits for the database.
+
+## [0.9.1] - 2026-12-02
+
+### Fixed
+- `BEGIN`, `COMMIT` and `ROLLBACK` in the editor did not apply to the statements between them.
+
+## [0.9.0] - 2026-11-30
+
+### Added
+- Right-click menu for connections.
+
+## [0.8.0] - 2026-11-30
+
+### Added
+- **Follow foreign keys:** click a value to open the row it refers to.
+
+## [0.7.0] - 2026-11-28
+
+### Changed
+- New logo and app icon.
+
+### Fixed
+- Tabs belong to one connection and database, so switching database shows the right ones.
+
+## [0.6.0] - 2026-11-28
+
+### Added
+- **Filters in table tabs:** by column, operator and value, combined with AND or OR and applied by the server. A button opens the same query in a query tab.
+
+## [0.5.0] - 2026-10-27
+
+### Added
+- Table structure view and paging.
+
+## [0.1.0] - 2026-10-24
+
+### Added
+- First version: a PostgreSQL client with an explorer, SQL editor, result grid with safe editing, and read-only connections.
