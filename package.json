@@ -2,7 +2,7 @@
   "name": "opendbgrid",
   "productName": "OpenDBGrid",
   "version": "0.26.0",
-  "description": "A modern, cross-platform database GUI client & data grid (PostgreSQL first).",
+  "description": "A modern, cross-platform database GUI client & data grid for PostgreSQL, MySQL and SQLite.",
   "main": "./out/main/index.js",
   "author": "OpenDBGrid",
   "homepage": "https://github.com/mohammaddan/open-db-grid",

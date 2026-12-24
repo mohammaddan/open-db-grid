@@ -4,8 +4,8 @@
   <img src="resources/icon.png" width="128" height="128" alt="OpenDBGrid Logo" />
 </p>
 
-A modern, fast, cross-platform **database GUI client & data grid** for PostgreSQL and MySQL, with a
-driver abstraction that makes adding SQLite/SQL Server a matter of implementing one interface.
+A modern, fast, cross-platform **database GUI client & data grid** for PostgreSQL, MySQL and SQLite,
+with a driver abstraction that makes adding SQL Server a matter of implementing one interface.
 
 Think TablePlus + DataGrip + VS Code: dense, keyboard-first, fast, and safe around production data.
 
@@ -37,10 +37,11 @@ Clean layering — no database logic in UI components:
 │   persistence/ JsonStore · CredentialStore (safeStorage)  │
 │   database/   DatabaseDriver ◄── PostgresDriver           │
 │                              ◄── MysqlDriver              │
+│                              ◄── SqliteDriver             │
 │               driverRegistry (future drivers plug in here)│
 └──────────────▲───────────────────────────────────────────┘
-               │ pg Pool / mysql2 pool / ssh2 tunnel
-          PostgreSQL 9.6+ · MySQL 8
+               │ pg Pool / mysql2 pool / ssh2 tunnel / one process per open file
+          PostgreSQL 9.6+ · MySQL 8 · SQLite 3
 ```
 
 Key decisions:
@@ -74,6 +75,8 @@ src/
     database/
       DatabaseDriver.ts       # the driver abstraction
       PostgresDriver.ts       # pg implementation: cursors, cancel, explain, export, txns
+      SqliteDriver.ts         # SQLite: SqliteProcess (one process, one job at a time),
+                              # sqliteWorker (what runs in it), sqliteMetadata
       metadata.ts             # catalog queries (schemas/tables/views/funcs/seqs/types/…)
       errors.ts               # PG error → QueryErrorInfo (sqlstate/position/detail/hint)
       ssh.ts                  # ssh2 tunnel
@@ -108,13 +111,13 @@ compose.yaml
 |---|---|
 | Shell / build | Electron 41, electron-vite 5, TypeScript 5.7 (strict), Vite 7 |
 | UI | React 19, zustand 5, lucide-react, react-resizable-panels |
-| Editor | CodeMirror 6 (`lang-sql` PostgreSQL / MySQL dialects, autocomplete, lint) |
+| Editor | CodeMirror 6 (`lang-sql` PostgreSQL / MySQL / SQLite dialects, autocomplete, lint) |
 | Results grid | **react-data-grid** (virtualized, editable) |
-| DB drivers | `pg` (node-postgres), `mysql2` |
-| Formatting | `sql-formatter` (postgresql / mysql dialects) |
+| DB drivers | `pg` (node-postgres), `mysql2`, Node's built-in `node:sqlite` |
+| Formatting | `sql-formatter` (postgresql / mysql / sqlite dialects) |
 | SSH tunnel | `ssh2` |
 | DnD | `@dnd-kit` |
-| Tests | Vitest 4 (unit + real PostgreSQL and MySQL integration) |
+| Tests | Vitest 4 (unit + real PostgreSQL, MySQL and SQLite integration) |
 
 ## 4. How database connectivity works
 
@@ -222,6 +225,36 @@ every database the user can see is listed). Tested against MySQL 8.4; MariaDB is
   Different storage engines, partitions and
   virtual/stored columns are listed for you to do by hand.
 
+### SQLite
+
+Pick **SQLite** as the engine and **Browse…** to a file; there is no host, user or password.
+A missing file is an error, never silently created: **New file…** makes an empty database, and
+never replaces a file that is there. The SQLite version is the one inside Electron (3.51).
+
+- **Processes:** SQLite runs in processes of its own, so a slow query never freezes the window.
+  One runs everything that may write, and everything while a transaction is open. Up to four
+  read-only ones run queries, table pages and exports, and end when idle.
+- **Stop** ends the process that runs the statement. The file stays whole: SQLite undoes a
+  half-written change the next time it is opened, which the app does at once. Stopping a
+  statement *inside an open transaction* rolls that transaction back, and the app says so.
+  With `journal_mode` MEMORY, SQLite could not undo a half-written change, so Stop is refused there.
+- **Busy files:** if another program has the file locked, a statement waits up to 5 seconds and then
+  says so. A Commit that meets a lock keeps your transaction open, so you can try again. No result
+  keeps the file locked while you look at it.
+- **Results** show 64-bit integers exactly and BLOBs as `0x…`. Pages past those read along with the first
+  run the query again. Table tabs page by primary key, or by `rowid` for tables without one, and
+  sort NULLs last as elsewhere in the app.
+- **Editing rows** works by primary key or `rowid` (shown as the first column). A number typed into a
+  column without a type is stored as a number if the cell held one. BLOB and generated columns can't be edited.
+- **Filters:** `=` finds a number stored as a number or as text. *contains* and the like ignore case for
+  ASCII letters only.
+- **Transactions:** Begin/Commit/Rollback, and **One transaction** also covers table changes. It refuses
+  `VACUUM`, `DETACH` and PRAGMAs that SQLite ignores inside a transaction (such as
+  `foreign_keys`) before anything runs. `ATTACH`, temporary tables and PRAGMA settings last until you
+  disconnect or stop a statement in the writing process.
+- **Foreign keys** are enforced (as if `PRAGMA foreign_keys = ON`); other programs may not do so.
+- **Errors** mark their place in the editor when SQLite's message is enough to find it.
+
 ## 5. How read-only mode works (three layers)
 
 1. **Engine guarantee (the real one):** read-only connections set
@@ -237,6 +270,10 @@ every database the user can see is listed). Tested against MySQL 8.4; MariaDB is
 On **MySQL**, every pooled connection runs `SET SESSION TRANSACTION READ ONLY` as it opens and
 transactions start `READ ONLY`; MySQL 8 then refuses writes and DDL alike
 (`ERROR 1792 (25006)`). The driver also refuses `SET … READ WRITE` on such a connection.
+
+On **SQLite**, the file itself is opened read-only (`mode=ro`), so SQLite refuses every write to it. The
+driver also blocks `VACUUM INTO` and temporary tables, which would write elsewhere. After a crash of
+another program, a file may need a repair that only a read-write connection can do; the app says so.
 
 ## 6. How result editing works
 
@@ -291,7 +328,7 @@ npm run typecheck    # both tsconfig.node.json + tsconfig.web.json
 ```
 
 On first run, use the sidebar (**New Connection**, `Ctrl+Shift+N`) — host/port/user/password,
-SSL, SSH tunnel, read-only flag, color, tags, group. Double-click a table in the explorer to
+SSL, SSH tunnel, read-only flag, color, tags, group; for SQLite just the file. Double-click a table in the explorer to
 browse its data; `Ctrl+Enter` executes SQL in the active tab.
 
 **Query plans**: **Explain** (`Ctrl+Shift+E`) and **Explain Analyze** (`Ctrl+Shift+A`) show the plan
@@ -377,11 +414,11 @@ Hints in the toolbar, tooltips and command palette always show the keys in effec
 ## 9. Running the tests
 
 ```bash
-npm run test:unit                    # 319 unit tests (no external deps)
+npm run test:unit                    # 346 unit tests (no external deps)
 
 npm run db:up                        # dockerized PostgreSQL 16 on 127.0.0.1:54329
 npm run db:mysql:up                  # dockerized MySQL 8.4 on 127.0.0.1:33069
-npm run test:integration             # 228 tests: 148 PostgreSQL, 80 MySQL
+npm run test:integration             # 273 tests: 148 PostgreSQL, 80 MySQL, 45 SQLite
 npm run db:down
 npm run db:mysql:down
 
@@ -389,6 +426,8 @@ npm test                             # everything (integration auto-skips withou
                                      #   override with ODG_TEST_PG_URL / ODG_TEST_MYSQL_URL,
                                      #   REQUIRE_PG=1 / REQUIRE_MYSQL=1 fail instead of skipping)
 ```
+
+The SQLite tests need no server, but Node 24: the version Electron runs.
 
 Integration coverage: connect/test, cursor paging (10k rows), keyset paging of table tabs (1M rows, sort, composite keys), cancellation, read-only enforcement
 *at the engine*, safe-edit save + transaction commit/rollback, row insert/delete, export
@@ -403,7 +442,9 @@ mode on lenient sessions, cancel inside a transaction), query plans (tree, ANALY
 comment-only change on every kind of column leaves the rest of the table's DDL identical, combined changes, failure
 without strict mode, partial failure, stale tables, open transactions, lock timeout, cancel), and the schema diff (apply the plan, compare again,
 find nothing: whole databases, foreign keys whose columns change type, collations, trigger order, stored `sql_mode`; left-out
-objects, a limited account, a failure halfway, a changed target).
+objects, a limited account, a failure halfway, a changed target). SQLite, on real temporary files: missing,
+junk and new files, read-only, files locked by another program, stopping (a query, a waiting statement, inside a
+transaction, halfway through a 300k-row update), paging over mixed types and NULLs, tables without `rowid` or primary key, edits, export.
 
 Headless sanity check (CI): `xvfb-run -a electron scripts/full-app-check.js --no-sandbox` —
 verifies the real main process boots, the IPC bridge is present, and React mounts.
@@ -438,7 +479,9 @@ lists every action with its current keys.
   (table tabs do). MariaDB is untested.
 - MySQL session state (`SET`, user variables, temporary tables) lasts one statement outside a
   transaction; see §4.
-- SQLite and SQL Server await a driver implementation (the interface is ready).
+- **Not yet for SQLite** (hidden for SQLite connections): file import, the table designer, schema diff and query
+  plans. Encrypted files (SQLCipher), extensions and files over SSH are not supported.
+- SQL Server awaits a driver implementation (the interface is ready).
 - SSH tunnels support password + key-file auth (no agent forwarding or 2FA prompts yet).
 - Query cancellation is statement-level; `pg_terminate_backend` is not
   exposed.
@@ -465,6 +508,5 @@ lists every action with its current keys.
 
 ## 12. Recommended next features
 
-1. **SQLite** for local files — the registry
-   and shared SQL utilities already take a dialect.
+1. **SQLite phase 2:** CSV/JSON import and query plans, then the table designer.
 2. **macOS and Windows packages** (signed), using the same auto-update pipeline.

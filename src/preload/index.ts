@@ -140,7 +140,9 @@ const api: RendererApi = {
   },
   dialog: {
     chooseExportFile: (defaultName: string) =>
-      call(IPC.dialogExportFile, defaultName)
+      call(IPC.dialogExportFile, defaultName),
+    openSqliteFile: () => call(IPC.dialogOpenSqlite),
+    createSqliteFile: () => call(IPC.dialogCreateSqlite)
   },
   window: {
     minimize: () => ipcRenderer.invoke(IPC.windowMinimize),

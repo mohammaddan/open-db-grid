@@ -1,11 +1,11 @@
 // Which engine a connection runs, and what the app offers for it.
 
 import type { DatabaseEngine } from '@shared/models/connection'
-import type { SqlDialect } from '@shared/sql/dialect'
-import type { SqlDialectId } from '@shared/sql/formatter'
+import { dialectOfEngine, type SqlDialect } from '@shared/sql/dialect'
+import { dialectForEngine, type SqlDialectId } from '@shared/sql/formatter'
 import { useConnectionsStore } from '@renderer/state/connections'
 
-/** features some engines don't have yet (MySQL: one-transaction runs) */
+/** features some engines don't have yet (MySQL: one-transaction runs; SQLite: the designer, import, diff, plans) */
 export type EngineFeature = 'designer' | 'import' | 'diff' | 'explain' | 'scriptTransaction'
 
 const FEATURE_NAMES: Record<EngineFeature, string> = {
@@ -18,10 +18,11 @@ const FEATURE_NAMES: Record<EngineFeature, string> = {
 
 const UNSUPPORTED: Record<DatabaseEngine, ReadonlySet<EngineFeature>> = {
   postgresql: new Set(),
-  mysql: new Set(['scriptTransaction'])
+  mysql: new Set(['scriptTransaction']),
+  sqlite: new Set(['designer', 'import', 'diff', 'explain'])
 }
 
-export const ENGINE_LABELS: Record<DatabaseEngine, string> = { postgresql: 'PostgreSQL', mysql: 'MySQL' }
+export const ENGINE_LABELS: Record<DatabaseEngine, string> = { postgresql: 'PostgreSQL', mysql: 'MySQL', sqlite: 'SQLite' }
 
 export function engineOf(connectionId: string | null | undefined): DatabaseEngine {
   if (!connectionId) return 'postgresql'
@@ -30,12 +31,12 @@ export function engineOf(connectionId: string | null | undefined): DatabaseEngin
 
 /** how SQL for this connection is split, classified and quoted */
 export function dialectOf(connectionId: string | null | undefined): SqlDialect {
-  return engineOf(connectionId) === 'mysql' ? 'mysql' : 'postgresql'
+  return dialectOfEngine(engineOf(connectionId))
 }
 
 /** the formatter's dialect for this connection */
 export function formatDialectOf(connectionId: string | null | undefined): SqlDialectId {
-  return engineOf(connectionId) === 'mysql' ? 'mysql' : 'postgresql'
+  return dialectForEngine(engineOf(connectionId))
 }
 
 export function supports(connectionId: string | null | undefined, feature: EngineFeature): boolean {

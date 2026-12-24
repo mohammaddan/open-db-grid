@@ -8,6 +8,7 @@ import { splitSqlStatements } from '@shared/sql/splitter'
 import { managesOwnTransaction } from '@shared/sql/scriptTransaction'
 import { formatActiveEditor, actions, useShortcutKeys } from '@renderer/lib/shortcuts'
 import { supports, useEngine } from '@renderer/lib/engine'
+import { dialectOfEngine } from '@shared/sql/dialect'
 
 export function TopToolbar(): JSX.Element {
   const keys = useShortcutKeys()
@@ -24,9 +25,8 @@ export function TopToolbar(): JSX.Element {
   const isRunning = Boolean(activeTab?.running)
   const isBrowse = activeTab?.kind === 'browse'
   const isTxnOpen = tabConnId ? txnState[tabConnId] === 'open' : false
-  // MySQL phase 1: no script transactions and no query plans
   const engine = useEngine(tabConnId)
-  const mysql = engine === 'mysql'
+  const canOneTxn = engine !== null && supports(tabConnId, 'scriptTransaction')
   // re-evaluated when the engine changes
   const canExplain = engine !== null && supports(tabConnId, 'explain')
 
@@ -35,8 +35,8 @@ export function TopToolbar(): JSX.Element {
   const tabSql = activeTab?.kind === 'browse' ? '' : (activeTab?.sql ?? '')
   // the script begins or commits itself: the toggle does not apply
   const ownTxn = useMemo(
-    () => !mysql && oneTxn && managesOwnTransaction(splitSqlStatements(tabSql).map((s) => s.text)),
-    [oneTxn, tabSql, mysql]
+    () => canOneTxn && oneTxn && managesOwnTransaction(splitSqlStatements(tabSql, dialectOfEngine(engine)).map((s) => s.text)),
+    [oneTxn, tabSql, canOneTxn, engine]
   )
 
   const runExecute = () => void actions.execute.run()
@@ -112,7 +112,7 @@ export function TopToolbar(): JSX.Element {
         <Play size={13} /> Run All
       </button>
 
-      {!isBrowse && activeTab && !mysql && (
+      {!isBrowse && activeTab && canOneTxn && (
         <button
           className={'btn txn-toggle' + (oneTxn ? ' on' : '') + (oneTxn && ownTxn ? ' idle' : '')}
           aria-pressed={oneTxn}

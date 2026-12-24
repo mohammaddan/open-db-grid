@@ -55,6 +55,8 @@ export const IPC = {
   settingsGet: 'settings:get',
   settingsSet: 'settings:set',
   dialogExportFile: 'dialog:export-file',
+  dialogOpenSqlite: 'dialog:open-sqlite',
+  dialogCreateSqlite: 'dialog:create-sqlite',
   // import -----------------------------------------------------------------
   importPickFile: 'import:pick-file',
   importPreview: 'import:preview',

@@ -162,6 +162,10 @@ export interface RendererApi {
   dialog: {
     /** opens a save dialog; returns chosen path or null */
     chooseExportFile: (defaultName: string) => Promise<string | null>
+    /** picks an existing SQLite file; null when cancelled */
+    openSqliteFile: () => Promise<string | null>
+    /** creates an empty SQLite file where the user says; never replaces one */
+    createSqliteFile: () => Promise<string | null>
   }
   window: {
     minimize: () => Promise<void>

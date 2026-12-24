@@ -1,4 +1,4 @@
-// Create / edit / test a PostgreSQL or MySQL connection. The password is transient:
+// Create / edit / test a PostgreSQL, MySQL or SQLite connection. The password is transient:
 // it is sent once over IPC for save/test and never stored in renderer state
 // beyond the form lifecycle.
 
@@ -10,7 +10,8 @@ import type {
   SslMode,
   ConnectionTestResult
 } from '@shared/models/connection'
-import { CONNECTION_COLORS } from '@shared/models/connection'
+import { CONNECTION_COLORS, databaseLabel } from '@shared/models/connection'
+import { extractApiError } from '@renderer/lib/api'
 import { useUiStore } from '@renderer/state/ui'
 import { useConnectionsStore } from '@renderer/state/connections'
 
@@ -42,7 +43,8 @@ interface FormState {
 /** what a new connection starts with, per engine */
 const ENGINE_DEFAULTS: Record<DatabaseEngine, { port: number; database: string; username: string }> = {
   postgresql: { port: 5432, database: 'postgres', username: 'postgres' },
-  mysql: { port: 3306, database: '', username: 'root' }
+  mysql: { port: 3306, database: '', username: 'root' },
+  sqlite: { port: 0, database: '', username: '' }
 }
 
 function blankForm(): FormState {
@@ -101,19 +103,20 @@ function formFrom(conn: DbConnection): FormState {
 
 function toConnection(form: FormState, existing: DbConnection | undefined): DbConnection {
   const now = Date.now()
+  const file = form.engine === 'sqlite'
   return {
     id: existing?.id ?? crypto.randomUUID(),
-    name: form.name.trim() || `${form.database || form.username}@${form.host}`,
+    name: form.name.trim() || (file ? databaseLabel('sqlite', form.database.trim()) : `${form.database || form.username}@${form.host}`),
     driver: form.engine,
     config: {
-      host: form.host.trim(),
-      port: Number(form.port) || ENGINE_DEFAULTS[form.engine].port,
+      host: file ? '' : form.host.trim(),
+      port: file ? 0 : Number(form.port) || ENGINE_DEFAULTS[form.engine].port,
       database: form.database.trim(),
-      username: form.username.trim(),
-      ssl: { mode: form.sslMode },
+      username: file ? '' : form.username.trim(),
+      ssl: { mode: file ? 'disable' : form.sslMode },
       connectTimeoutMs: Number(form.connectTimeoutMs) || 10000,
       poolSize: Math.max(1, Number(form.poolSize) || 5),
-      ssh: form.useSsh
+      ssh: form.useSsh && !file
         ? {
             enabled: true,
             host: form.sshHost.trim(),
@@ -179,15 +182,30 @@ export function ConnectionFormDialog(): JSX.Element | null {
     setForm((f) => {
       const from = ENGINE_DEFAULTS[f.engine]
       const to = ENGINE_DEFAULTS[engine]
+      // a file path means nothing to a server, and a database name is no file
+      const swap = (f.engine === 'sqlite') !== (engine === 'sqlite')
       return {
         ...f,
         engine,
         port: f.port === from.port ? to.port : f.port,
-        database: f.database === from.database ? to.database : f.database,
+        host: f.host || 'localhost',
+        database: swap || f.database === from.database ? to.database : f.database,
         username: f.username === from.username ? to.username : f.username
       }
     })
   const mysql = form.engine === 'mysql'
+  const sqlite = form.engine === 'sqlite'
+  const chooseFile = async (create: boolean): Promise<void> => {
+    try {
+      const path = await (create ? window.api.dialog.createSqliteFile() : window.api.dialog.openSqliteFile())
+      if (path) {
+        patch({ database: path })
+        setTestResult(null)
+      }
+    } catch (err) {
+      useUiStore.getState().pushToast('error', extractApiError(err).message)
+    }
+  }
   const onProduction = (on: boolean): void =>
     patch({ production: on, color: on && !existing ? 'red' : form.color })
 
@@ -220,45 +238,75 @@ export function ConnectionFormDialog(): JSX.Element | null {
           <select value={form.engine} onChange={(e) => onEngine(e.target.value as DatabaseEngine)} aria-label="Engine">
             <option value="postgresql">PostgreSQL</option>
             <option value="mysql">MySQL</option>
+            <option value="sqlite">SQLite</option>
           </select>
           <label>Name</label>
           <input
             value={form.name}
             onChange={(e) => patch({ name: e.target.value })}
-            placeholder={mysql ? 'Main MySQL' : 'Main PostgreSQL'}
+            placeholder={sqlite ? 'My database' : mysql ? 'Main MySQL' : 'Main PostgreSQL'}
             autoFocus
           />
-          <label>Host</label>
-          <input value={form.host} onChange={(e) => patch({ host: e.target.value })} />
-          <label>Port</label>
-          <input type="number" value={form.port} onChange={(e) => patch({ port: Number(e.target.value) })} />
-          <label>Database</label>
-          <input
-            value={form.database}
-            onChange={(e) => patch({ database: e.target.value })}
-            placeholder={mysql ? '(optional: every database is listed)' : ''}
-          />
-          <label>Username</label>
-          <input value={form.username} onChange={(e) => patch({ username: e.target.value })} />
-          <label>Password</label>
-          <input
-            type="password"
-            value={form.password}
-            onChange={(e) => patch({ password: e.target.value })}
-            placeholder={existing?.secretId ? '•••••••• (unchanged)' : ''}
-          />
-          <label>SSL mode</label>
-          <select value={form.sslMode} onChange={(e) => patch({ sslMode: e.target.value as SslMode })}>
-            <option value="disable">disable</option>
-            <option value="prefer">{mysql ? 'prefer (TLS when the server has it)' : 'prefer'}</option>
-            <option value="require">require</option>
-            <option value="verify-ca">verify-ca</option>
-            <option value="verify-full">verify-full</option>
-          </select>
-          <label>Timeout (ms)</label>
-          <input type="number" value={form.connectTimeoutMs} onChange={(e) => patch({ connectTimeoutMs: Number(e.target.value) })} />
-          <label>Pool size</label>
-          <input type="number" value={form.poolSize} onChange={(e) => patch({ poolSize: Number(e.target.value) })} />
+          {sqlite && (
+            <>
+              <label>File</label>
+              <div className="file-row">
+                <input
+                  value={form.database}
+                  onChange={(e) => patch({ database: e.target.value })}
+                  placeholder="/path/to/database.db"
+                  aria-label="Database file"
+                  spellCheck={false}
+                />
+                <button type="button" className="btn" onClick={() => void chooseFile(false)}>
+                  Browse…
+                </button>
+                <button
+                  type="button"
+                  className="btn"
+                  title="Create an empty database file and use it"
+                  onClick={() => void chooseFile(true)}
+                >
+                  New file…
+                </button>
+              </div>
+            </>
+          )}
+          {!sqlite && (
+            <>
+              <label>Host</label>
+              <input value={form.host} onChange={(e) => patch({ host: e.target.value })} />
+              <label>Port</label>
+              <input type="number" value={form.port} onChange={(e) => patch({ port: Number(e.target.value) })} />
+              <label>Database</label>
+              <input
+                value={form.database}
+                onChange={(e) => patch({ database: e.target.value })}
+                placeholder={mysql ? '(optional: every database is listed)' : ''}
+              />
+              <label>Username</label>
+              <input value={form.username} onChange={(e) => patch({ username: e.target.value })} />
+              <label>Password</label>
+              <input
+                type="password"
+                value={form.password}
+                onChange={(e) => patch({ password: e.target.value })}
+                placeholder={existing?.secretId ? '•••••••• (unchanged)' : ''}
+              />
+              <label>SSL mode</label>
+              <select value={form.sslMode} onChange={(e) => patch({ sslMode: e.target.value as SslMode })}>
+                <option value="disable">disable</option>
+                <option value="prefer">{mysql ? 'prefer (TLS when the server has it)' : 'prefer'}</option>
+                <option value="require">require</option>
+                <option value="verify-ca">verify-ca</option>
+                <option value="verify-full">verify-full</option>
+              </select>
+              <label>Timeout (ms)</label>
+              <input type="number" value={form.connectTimeoutMs} onChange={(e) => patch({ connectTimeoutMs: Number(e.target.value) })} />
+              <label>Pool size</label>
+              <input type="number" value={form.poolSize} onChange={(e) => patch({ poolSize: Number(e.target.value) })} />
+            </>
+          )}
           <label>Group</label>
           <select value={form.groupId ?? ''} onChange={(e) => patch({ groupId: e.target.value || null })}>
             <option value="">(root)</option>
@@ -288,7 +336,7 @@ export function ConnectionFormDialog(): JSX.Element | null {
                 checked={form.accessMode === 'read-only'}
                 onChange={(e) => patch({ accessMode: e.target.checked ? 'read-only' : 'read-write' })}
               />
-              Read-only (enforced by the server)
+              {sqlite ? 'Read-only (the file is opened for reading only)' : 'Read-only (enforced by the server)'}
             </label>
             <label className="check">
               <input type="checkbox" checked={form.production} onChange={(e) => onProduction(e.target.checked)} />
@@ -296,7 +344,7 @@ export function ConnectionFormDialog(): JSX.Element | null {
             </label>
           </div>
         </div>
-        {form.useSsh && (
+        {form.useSsh && !sqlite && (
           <div className="ssh-inline">
             <label className="check">
               <input type="checkbox" checked={form.useSsh} onChange={(e) => patch({ useSsh: e.target.checked })} />

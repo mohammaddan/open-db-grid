@@ -2679,6 +2679,18 @@ input[type="checkbox"]:checked::after {
   height: 15px;
 }
 
+.form-grid .file-row {
+  display: flex;
+  gap: 6px;
+}
+.form-grid .file-row input:not([type='checkbox']):not([type='radio']) {
+  flex: 1;
+  min-width: 0;
+}
+.form-grid .file-row .btn {
+  flex: none;
+  white-space: nowrap;
+}
 .form-grid label.check {
   color: var(--fg);
   font-weight: 400;

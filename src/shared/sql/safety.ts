@@ -41,7 +41,8 @@ const HARMLESS = new Set<StatementKind>(['SELECT', 'SHOW', 'EXPLAIN', 'BEGIN', '
  */
 function effectiveClassification(text: string, dialect: SqlDialect): ClassifiedStatement {
   const c = classifyStatement(text, dialect)
-  if (c.kind !== 'EXPLAIN' || !/\bANALY[SZ]E\b/i.test(c.rest)) return c
+  // SQLite's EXPLAIN never runs the statement
+  if (dialect === 'sqlite' || c.kind !== 'EXPLAIN' || !/\bANALY[SZ]E\b/i.test(c.rest)) return c
   const m = /\b(WITH|SELECT|INSERT|UPDATE|DELETE|MERGE|VALUES|TABLE|CREATE|EXECUTE)\b/i.exec(c.rest)
   if (!m) return { ...c, kind: 'UNKNOWN' }
   return classifyStatement(c.rest.slice(m.index), dialect)

@@ -10,6 +10,7 @@
 // (CREATE PROCEDURE … BEGIN …; …; END) kept whole without one.
 
 import type { SqlDialect } from './dialect'
+import { cleanSqliteText, sqliteStatementRanges } from './sqliteTokens'
 
 export interface SplitStatement {
   /** statement text without the trailing semicolon, trimmed */
@@ -40,6 +41,7 @@ const WORD_START = /[A-Za-z_]/
 const WORD_PART = /[A-Za-z0-9_]/
 
 export function splitSqlStatements(input: string, dialect: SqlDialect = 'postgresql'): SplitStatement[] {
+  if (dialect === 'sqlite') return splitSqlite(input)
   const mysql = dialect === 'mysql'
   const statements: SplitStatement[] = []
   /** MySQL: the statement terminator, changed by DELIMITER lines */
@@ -284,6 +286,16 @@ export function splitSqlStatements(input: string, dialect: SqlDialect = 'postgre
   return statements
 }
 
+function splitSqlite(input: string): SplitStatement[] {
+  const out: SplitStatement[] = []
+  for (const r of sqliteStatementRanges(input)) {
+    const text = cleanSqliteText(input.slice(r.start, r.end))
+    if (!text) continue
+    out.push({ text, start: r.start, end: r.terminated ? r.end + 1 : r.end, terminator: r.terminated ? ';' : '', index: out.length })
+  }
+  return out
+}
+
 function scanDollarTag(input: string, dollarIndex: number): number {
   let j = dollarIndex + 1
   const start = j
@@ -308,6 +320,7 @@ function scanDollarTag(input: string, dollarIndex: number): number {
  * are dropped by flush().
  */
 export function cleanStatementText(raw: string, dialect: SqlDialect = 'postgresql'): string {
+  if (dialect === 'sqlite') return cleanSqliteText(raw)
   return trimTrailingWhitespace(stripLeadingTrivia(raw, dialect === 'postgresql'))
 }
 

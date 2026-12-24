@@ -7,6 +7,7 @@
 // parameterized SQL with verified primary keys.
 
 import type { SqlDialect } from './dialect'
+import { pragmaInfo, sqliteTokens } from './sqliteTokens'
 
 export type StatementKind =
   | 'SELECT'
@@ -79,6 +80,9 @@ const RESULT_PRODUCING = new Set<StatementKind>(['SELECT', 'SHOW', 'EXPLAIN'])
  * Handles quotes, dollar-quotes, comments and punctuation.
  */
 export function sqlTokens(sql: string, dialect: SqlDialect = 'postgresql'): string[] {
+  if (dialect === 'sqlite') {
+    return sqliteTokens(sql).map((t) => (t.type === 'comment' ? t.text.slice(0, 2) : t.text))
+  }
   const mysql = dialect === 'mysql'
   const tokens: string[] = []
   const buf: string[] = []
@@ -307,6 +311,28 @@ function classifyKeywordValue(raw: string): StatementKind {
   }
 }
 
+/** SQLite's own statements; null for those every engine has */
+function classifySqliteKeyword(first: string, sql: string): StatementKind | null {
+  switch (first) {
+    case 'PRAGMA': {
+      const effect = pragmaInfo(sql)?.effect
+      return effect === 'read' ? 'SHOW' : effect === 'connection' ? 'SET' : 'UTILITY'
+    }
+    case 'SAVEPOINT':
+      return 'BEGIN'
+    case 'RELEASE':
+    case 'END':
+      return 'COMMIT'
+    case 'ATTACH':
+    case 'DETACH':
+      return 'UTILITY'
+    case 'REINDEX':
+      return 'ANALYZE_TABLE'
+    default:
+      return null
+  }
+}
+
 export interface LeadingMatch {
   keyword: string
   kind: StatementKind
@@ -320,7 +346,7 @@ export function leadingKeyword(sql: string, dialect: SqlDialect = 'postgresql'):
   let start = 0
   while (start < tokens.length && (tokens[start] === '--' || tokens[start] === '/*')) start++
   const first = tokens[start]?.toUpperCase() ?? ''
-  const kind = classifyKeywordValue(first)
+  const kind = (dialect === 'sqlite' ? classifySqliteKeyword(first, sql) : null) ?? classifyKeywordValue(first)
 
   if (first === 'EXPLAIN') {
     let i = start + 1

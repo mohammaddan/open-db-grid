@@ -2,6 +2,7 @@ import { useState, useEffect } from 'react'
 import { useShortcutKeys } from '@renderer/lib/shortcuts'
 import { Minus, Square, Copy, X, Search } from 'lucide-react'
 import { OpenDBGridLogo } from '@renderer/components/OpenDBGridLogo'
+import { databaseLabel } from '@shared/models/connection'
 import { useConnectionsStore } from '@renderer/state/connections'
 import { useEditorStore } from '@renderer/state/editor'
 import { useUiStore } from '@renderer/state/ui'
@@ -69,14 +70,14 @@ export function TitleBar(): JSX.Element {
           <div className="titlebar-conn-badge" title={`Active: ${conn.name} (${conn.config.database})`}>
             <span className={'conn-status-dot' + (isOpen ? ' online' : '')} />
             <span className="conn-name">{conn.name}</span>
-            <span className="conn-db">[{conn.config.database}]</span>
+            <span className="conn-db">[{databaseLabel(conn.driver, conn.config.database)}]</span>
             {env?.kind === 'production' && (
               <span className="env-label prod" style={{ background: env.color }} title={productionTitle(conn, env)}>
                 PRODUCTION
               </span>
             )}
             {env?.kind === 'read-only' && (
-              <span className="env-label ro" title={`${conn.name} is read-only: writing is blocked by the server`}>
+              <span className="env-label ro" title={`${conn.name} is read-only: writing is blocked by the ${conn.driver === 'sqlite' ? 'database' : 'server'}`}>
                 READ-ONLY
               </span>
             )}

@@ -30,8 +30,9 @@ import {
   type CompletionContext,
   type CompletionResult
 } from '@codemirror/autocomplete'
-import { sql, PostgreSQL, MySQL, keywordCompletionSource } from '@codemirror/lang-sql'
+import { sql, PostgreSQL, MySQL, SQLite, type SQLDialect, keywordCompletionSource } from '@codemirror/lang-sql'
 import { engineOf } from '@renderer/lib/engine'
+import type { DatabaseEngine } from '@shared/models/connection'
 import {
   indentOnInput,
   indentUnit,
@@ -58,6 +59,8 @@ interface Props {
   /** 1-based SQL error position from PostgreSQL; scrolled to + selected */
   errorPosition?: number
 }
+
+const EDITOR_DIALECTS: Record<DatabaseEngine, SQLDialect> = { postgresql: PostgreSQL, mysql: MySQL, sqlite: SQLite }
 
 const langComp = new Compartment()
 const fontComp = new Compartment()
@@ -162,7 +165,7 @@ export function SqlEditor(props: Props): JSX.Element {
         override: [
           schemaCompletions(() => connIdRef.current),
           // keywords of the tab's engine, whichever connection it has now
-          (ctx) => keywordCompletionSource(engineOf(connIdRef.current) === 'mysql' ? MySQL : PostgreSQL)(ctx)
+          (ctx) => keywordCompletionSource(EDITOR_DIALECTS[engineOf(connIdRef.current)])(ctx)
         ]
       }),
       rectangularSelection(),
@@ -261,7 +264,7 @@ export function SqlEditor(props: Props): JSX.Element {
 
 /** highlighting by the connection's engine: MySQL has backticks and # comments */
 function langFor(connectionId: string | null): Extension {
-  return sql({ dialect: engineOf(connectionId) === 'mysql' ? MySQL : PostgreSQL, upperCaseKeywords: true })
+  return sql({ dialect: EDITOR_DIALECTS[engineOf(connectionId)], upperCaseKeywords: true })
 }
 
 /* Syntax palette driven by the theme's --syn-* tokens so the editor always

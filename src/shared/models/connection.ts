@@ -3,7 +3,7 @@
 
 import type { QueryErrorInfo } from './result'
 
-export type DatabaseEngine = 'postgresql' | 'mysql'
+export type DatabaseEngine = 'postgresql' | 'mysql' | 'sqlite'
 export type ConnectionAccessMode = 'read-write' | 'read-only'
 
 export type SslMode = 'disable' | 'prefer' | 'require' | 'verify-ca' | 'verify-full'
@@ -28,6 +28,7 @@ export interface SshTunnelConfig {
 export interface PostgresConnectionConfig {
   host: string
   port: number
+  /** SQLite: the absolute path of the file (host, port and username stay empty) */
   database: string
   username: string
   ssl: SslOptions
@@ -66,6 +67,16 @@ export interface ConnectionGroup {
   parentId: string | null
   collapsed: boolean
   order: number
+}
+
+/** the database as the window names it: SQLite shows the file name, not its path */
+export function databaseLabel(engine: DatabaseEngine | undefined, database: string): string {
+  return engine === 'sqlite' ? (database.split(/[\\/]/).pop() ?? database) : database
+}
+
+/** where a connection points, for tooltips and search */
+export function connectionTarget(c: Pick<DbConnection, 'driver' | 'config'>): string {
+  return c.driver === 'sqlite' ? c.config.database : `${c.config.host}:${c.config.port}/${c.config.database}`
 }
 
 // ---------------------------------------------------------------------------

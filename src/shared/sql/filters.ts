@@ -7,6 +7,7 @@
 // PostgreSQL coerce the value to the column's own type (`"id" = '42'`).
 
 import { qualifiedName, quoteIdentIn, quoteLiteralIn, type SqlDialect } from './dialect'
+import { isPlainNumber } from './sqliteTokens'
 
 export type FilterOperator =
   | '='
@@ -114,6 +115,7 @@ export function isActiveCondition(c: FilterCondition): boolean {
 
 export function conditionToSql(c: FilterCondition, dialect: SqlDialect = 'postgresql'): string {
   if (dialect === 'mysql') return conditionToMysql(c)
+  if (dialect === 'sqlite') return conditionToSqlite(c)
   const col = quoteIdent(c.column)
   const text = col + '::text'
   const v = c.value
@@ -218,6 +220,58 @@ function conditionToMysql(c: FilterCondition): string {
       return `${col} IN (${splitList(v).map(lit).join(', ')})`
     case 'not_in':
       return `${col} NOT IN (${splitList(v).map(lit).join(', ')})`
+    case 'is_null':
+      return `${col} IS NULL`
+    case 'is_not_null':
+      return `${col} IS NOT NULL`
+    case 'is_empty':
+      return `(${col} IS NULL OR ${text} = '')`
+    case 'is_not_empty':
+      return `(${col} IS NOT NULL AND ${text} <> '')`
+    default:
+      throw new Error(`Unsupported filter operator: ${String(c.operator)}`)
+  }
+}
+
+/**
+ * SQLite types values, not columns: in a column without a type (and in a
+ * view's expressions) 5 and '5' are different. A plain number therefore looks
+ * for both, and compares as a number.
+ */
+function conditionToSqlite(c: FilterCondition): string {
+  const col = quoteIdentIn('sqlite', c.column)
+  const text = `CAST(${col} AS TEXT)`
+  const lit = (v: string): string => quoteLiteralIn('sqlite', v)
+  const both = (v: string): string[] => (isPlainNumber(v) ? [v, lit(v)] : [lit(v)])
+  // LIKE ignores case for ASCII letters, and has no escape character of its own
+  const like = (pattern: string, not = false): string => `${text} ${not ? 'NOT LIKE' : 'LIKE'} ${lit(pattern)} ESCAPE '\\'`
+  const v = c.value
+  switch (c.operator) {
+    case '=':
+      return isPlainNumber(v) ? `${col} IN (${both(v).join(', ')})` : `${col} = ${lit(v)}`
+    case '!=':
+      return isPlainNumber(v) ? `${col} NOT IN (${both(v).join(', ')})` : `${col} <> ${lit(v)}`
+    case '<':
+    case '<=':
+    case '>':
+    case '>=':
+      return `${col} ${c.operator} ${isPlainNumber(v) ? v : lit(v)}`
+    case 'contains':
+      return like('%' + escapeLike(v) + '%')
+    case 'not_contains':
+      return like('%' + escapeLike(v) + '%', true)
+    case 'starts_with':
+      return like(escapeLike(v) + '%')
+    case 'ends_with':
+      return like('%' + escapeLike(v))
+    case 'like':
+      return `${text} LIKE ${lit(v)}`
+    case 'not_like':
+      return `${text} NOT LIKE ${lit(v)}`
+    case 'in':
+      return `${col} IN (${splitList(v).flatMap(both).join(', ')})`
+    case 'not_in':
+      return `${col} NOT IN (${splitList(v).flatMap(both).join(', ')})`
     case 'is_null':
       return `${col} IS NULL`
     case 'is_not_null':

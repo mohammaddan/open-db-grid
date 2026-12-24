@@ -242,5 +242,6 @@ function colorDot(connectionId: string): string {
 function shortVersion(version: string): string {
   const [name, number] = version.split(' ')
   if (/^mysql$/i.test(name ?? '')) return `MySQL ${number ?? ''}`.trim()
+  if (name === 'SQLite') return version
   return `PG ${number ?? version}`
 }

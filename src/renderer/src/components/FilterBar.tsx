@@ -3,6 +3,7 @@
 // Filters run server-side (WHERE clause), so paging and row counts reflect them.
 
 import { useEngine } from '@renderer/lib/engine'
+import { dialectOfEngine } from '@shared/sql/dialect'
 import { useMemo, useRef } from 'react'
 import { Plus, X, Filter, Play, Eraser } from 'lucide-react'
 import type { EditorTab } from '@renderer/state/editor'
@@ -41,7 +42,7 @@ export function FilterBar({ tab }: { tab: EditorTab }): JSX.Element {
   const dirty = !sameFilters(filters, applied)
   const appliedCount = applied.filter(isActiveCondition).length
   const engine = useEngine(tab.connectionId)
-  const preview = useMemo(() => buildWhereClause(filters, engine === 'mysql' ? 'mysql' : 'postgresql'), [filters, engine])
+  const preview = useMemo(() => buildWhereClause(filters, dialectOfEngine(engine)), [filters, engine])
 
   const update = (id: string, patch: Partial<FilterCondition>): void => {
     setFilters(

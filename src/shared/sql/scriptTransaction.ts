@@ -4,6 +4,7 @@
 
 import type { ScriptTransactionOutcome } from '../models/result'
 import { sqlTokens, transactionControl } from './classifier'
+import { pragmaInfo } from './sqliteTokens'
 import type { SplitStatement } from './splitter'
 
 const words = (text: string): string[] =>
@@ -62,6 +63,17 @@ export function refusedInTransaction(text: string, version: number): string | nu
     default:
       return null
   }
+}
+
+/** the same for SQLite: refused there, or silently without effect */
+export function refusedInSqliteTransaction(text: string): string | null {
+  const first = sqlTokens(text, 'sqlite').find((t) => t !== '--' && t !== '/*')?.toUpperCase()
+  if (first === 'VACUUM' || first === 'DETACH') return `${first} cannot run inside a transaction`
+  const pragma = pragmaInfo(text)
+  if (pragma && pragma.effect !== 'read' && /^(foreign_keys|journal_mode|synchronous)$/i.test(pragma.name)) {
+    return `PRAGMA ${pragma.name} has no effect inside a transaction`
+  }
+  return null
 }
 
 /**

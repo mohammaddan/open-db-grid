@@ -224,7 +224,7 @@ export function ExplorerPanel(): JSX.Element {
       </div>
 
       {/* Database dropdown bar: reconnects to another PostgreSQL database
-          (MySQL lists every database in the tree instead) */}
+          (MySQL lists every database in the tree instead, SQLite is one file) */}
       {activeConnectionId && engineOf(activeConnectionId) === 'postgresql' && (
         <div className="explorer-db-bar">
           <Database size={12} className="db-icon" />

@@ -18,6 +18,7 @@ import type { ImportService } from './services/ImportService'
 import type { ImportPreviewRequest, ImportRequest } from '@shared/models/importData'
 import { isReleaseUrl } from '@shared/models/updates'
 import { toQueryErrorInfo } from './database/errors'
+import { createSqliteFile } from './services/sqliteFiles'
 import type { IpcEnvelope } from '@shared/ipc/contract'
 import type { AppSettings, SettingsPatch } from '@shared/models/settings'
 import type { HistoryEntry, SavedQuery } from '@shared/models/history'
@@ -209,6 +210,29 @@ export function registerIpc(services: AppServices): void {
       ]
     })
     return res.canceled ? null : res.filePath
+  })
+
+  handle(IPC.dialogOpenSqlite, async (): Promise<string | null> => {
+    const res = await dialog.showOpenDialog({
+      title: 'Open SQLite Database',
+      properties: ['openFile', 'showHiddenFiles'],
+      filters: [
+        { name: 'SQLite databases', extensions: ['db', 'sqlite', 'sqlite3', 'db3', 's3db'] },
+        { name: 'All files', extensions: ['*'] }
+      ]
+    })
+    return res.canceled ? null : (res.filePaths[0] ?? null)
+  })
+  handle(IPC.dialogCreateSqlite, async (): Promise<string | null> => {
+    const res = await dialog.showSaveDialog({
+      title: 'New SQLite Database',
+      defaultPath: 'database.db',
+      filters: [
+        { name: 'SQLite databases', extensions: ['db', 'sqlite', 'sqlite3'] },
+        { name: 'All files', extensions: ['*'] }
+      ]
+    })
+    return res.canceled || !res.filePath ? null : createSqliteFile(res.filePath)
   })
 
   // -- window controls -----------------------------------------------------

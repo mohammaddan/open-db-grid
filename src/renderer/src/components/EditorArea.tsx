@@ -17,7 +17,7 @@ import { parsePlanJson, planFromResultRows, type PlanDoc } from '@shared/plan/pl
 import type { ExecuteResult } from '@shared/models/result'
 import { TableStructureView } from './TableStructureView'
 import { FilterBar } from './FilterBar'
-import { colorOf, connectionEnvironment, type DbConnection } from '@shared/models/connection'
+import { colorOf, connectionEnvironment, databaseLabel, type DbConnection } from '@shared/models/connection'
 import { useEnvironment } from '@renderer/lib/environment'
 import { useSettingsStore } from '@renderer/state/settings'
 import { PANEL_IDS } from '@renderer/lib/storageKeys'
@@ -48,6 +48,7 @@ export function EditorArea(): JSX.Element {
     return connections.find((c) => c.id === selectedConnId)
   }, [connections, selectedConnId])
   const currentDb = currentConn?.config.database ?? null
+  const dbLabel = currentDb && databaseLabel(currentConn?.driver, currentDb)
 
   // Switch session tab context when the connection or its database changes
   useEffect(() => {
@@ -156,7 +157,7 @@ export function EditorArea(): JSX.Element {
             <div className="tab-connection-badge" title={`Active connection: ${currentConn.name}`}>
               <span className="dot" style={{ backgroundColor: dotOf(currentConn) }} />
               <span className="conn-name">{currentConn.name}</span>
-            {currentDb && <span className="conn-db">{currentDb}</span>}
+            {dbLabel && <span className="conn-db" title={currentDb ?? undefined}>{dbLabel}</span>}
             </div>
           )}
           <button
@@ -170,7 +171,7 @@ export function EditorArea(): JSX.Element {
         <div className="editor-empty">
           <p>
             No query tabs open for{' '}
-            {currentConn ? `"${currentConn.name}" · ${currentDb ?? ''}` : 'this connection'}.
+            {currentConn ? `"${currentConn.name}" · ${dbLabel ?? ''}` : 'this connection'}.
           </p>
           <button className="btn primary cyber-btn" onClick={() => newQueryTab(selectedConnId, '')}>
             <Plus size={13} style={{ marginRight: 6 }} /> {keys.title('New Query', 'newQuery')}
@@ -187,7 +188,7 @@ export function EditorArea(): JSX.Element {
           <div className="tab-connection-badge" title={`Active connection: ${currentConn.name}`}>
             <span className="dot" style={{ backgroundColor: dotOf(currentConn) }} />
             <span className="conn-name">{currentConn.name}</span>
-            {currentDb && <span className="conn-db">{currentDb}</span>}
+            {dbLabel && <span className="conn-db" title={currentDb ?? undefined}>{dbLabel}</span>}
           </div>
         )}
 
@@ -258,7 +259,7 @@ export function EditorArea(): JSX.Element {
               <div className="tab-dropdown-header">
                 <ListFilter size={12} />
                 <span>
-                  {currentConn ? `${currentConn.name} · ${currentDb ?? ''}` : 'Current Session'} (
+                  {currentConn ? `${currentConn.name} · ${dbLabel ?? ''}` : 'Current Session'} (
                   {visibleTabs.length})
                 </span>
               </div>
@@ -293,7 +294,7 @@ export function EditorArea(): JSX.Element {
                     <div className="tab-dropdown-group-header">
                       <span className="dot" style={{ backgroundColor: dotOf(grp.conn), width: 6, height: 6, borderRadius: '50%' }} />
                       <span>
-                        {grp.conn.name} · {grp.database} ({grp.tabs.length})
+                        {grp.conn.name} · {databaseLabel(grp.conn.driver, grp.database)} ({grp.tabs.length})
                       </span>
                       {envOf(grp.conn)?.kind === 'production' && (
                         <span className="env-label prod" style={{ background: dotOf(grp.conn) }}>

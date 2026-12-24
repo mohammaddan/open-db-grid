@@ -10,8 +10,12 @@
 // Order values travel as text (`expr::text`) and come back as untyped
 // parameters, so PostgreSQL reads them with the column's own type: nothing
 // is lost to JavaScript numbers or dates on the way.
+//
+// SQLite types each value, not the column, so there an order value travels as
+// the literal quote() writes (5, '5', X'05'), which keeps its type exactly.
 
 import { quoteIdentIn, quoteLiteralIn, type SqlDialect } from './dialect'
+import { isSqliteLiteral } from './sqliteTokens'
 
 export type SortDirection = 'asc' | 'desc'
 
@@ -67,6 +71,11 @@ export function orderByClause(terms: OrderTerm[], dialect: SqlDialect = 'postgre
       })
       .join(', ')
   }
+  if (dialect === 'sqlite') {
+    return terms
+      .map((t) => q(t.column) + (t.desc ? ' DESC' : ' ASC') + (t.nullable ? (t.desc ? ' NULLS FIRST' : ' NULLS LAST') : ''))
+      .join(', ')
+  }
   return terms.map((t) => `${q(t.column)} ${t.desc ? 'DESC NULLS FIRST' : 'ASC NULLS LAST'}`).join(', ')
 }
 
@@ -75,7 +84,11 @@ export function orderValueColumns(terms: OrderTerm[], prefix: string, dialect: S
   const q = (c: string): string => quoteIdentIn(dialect, c)
   return terms
     .map((t, i) =>
-      dialect === 'mysql' ? `CAST(${q(t.column)} AS CHAR) AS ${q(prefix + i)}` : `${q(t.column)}::text AS ${q(prefix + i)}`
+      dialect === 'mysql'
+        ? `CAST(${q(t.column)} AS CHAR) AS ${q(prefix + i)}`
+        : dialect === 'sqlite'
+          ? `quote(${q(t.column)}) AS ${q(prefix + i)}`
+          : `${q(t.column)}::text AS ${q(prefix + i)}`
     )
     .join(', ')
 }
@@ -103,6 +116,10 @@ export function afterPredicate(
     if (dialect === 'mysql') {
       const lit = quoteLiteralIn('mysql', v)
       return terms[i].cast ? `CAST(${lit} AS ${terms[i].cast})` : lit
+    }
+    if (dialect === 'sqlite') {
+      if (!isSqliteLiteral(v)) throw new Error('not an order value')
+      return v
     }
     let id = pgIds.get(i)
     if (!id) {

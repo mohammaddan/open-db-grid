@@ -1,6 +1,7 @@
 import { useDraggable, useDroppable } from '@dnd-kit/core'
-import { Database, Loader2, Pencil, Server, ShieldCheck } from 'lucide-react'
-import type { DbConnection, ConnectionColor } from '@shared/models/connection'
+import { Database, FileText, Loader2, Pencil, Server, ShieldCheck } from 'lucide-react'
+import { connectionTarget, type DbConnection, type ConnectionColor } from '@shared/models/connection'
+import { ENGINE_LABELS } from '@renderer/lib/engine'
 
 interface Props {
   connection: DbConnection
@@ -37,7 +38,7 @@ export function ConnectionRow({
     data: { kind: 'connection-drop', groupId: connection.groupId }
   })
 
-  const mysql = connection.driver === 'mysql'
+  const engine = connection.driver
   const cls = [
     'tree-row',
     'conn-row',
@@ -61,18 +62,24 @@ export function ConnectionRow({
       onContextMenu={onContextMenu}
       {...drag.attributes}
       {...drag.listeners}
-      title={`${mysql ? 'MySQL' : 'PostgreSQL'} · ${connection.config.host}:${connection.config.port}/${connection.config.database}`}
+      title={`${ENGINE_LABELS[engine]} · ${connectionTarget(connection)}`}
     >
       {connection.accessMode === 'read-only' ? (
         <ShieldCheck size={12} className="icon" style={{ color: 'var(--readonly)' }} />
-      ) : mysql ? (
+      ) : engine === 'mysql' ? (
         <Database size={12} className="icon" style={{ color: color.value }} />
+      ) : engine === 'sqlite' ? (
+        <FileText size={12} className="icon" style={{ color: color.value }} />
       ) : (
         <Server size={12} className="icon" style={{ color: color.value }} />
       )}
       <span className="dot" style={{ background: color.value }} />
       <span className="label">{connection.name}</span>
-      {mysql && <span className="tag engine-tag" title="MySQL">MySQL</span>}
+      {engine !== 'postgresql' && (
+        <span className="tag engine-tag" title={ENGINE_LABELS[engine]}>
+          {ENGINE_LABELS[engine]}
+        </span>
+      )}
       {connection.production && <span className="tag prod">prod</span>}
       {connection.accessMode === 'read-only' && <span className="readonly-badge">read only</span>}
       {connecting ? (

@@ -28,8 +28,8 @@ export interface TableColumnInfo {
 
 export interface EditPlanInput {
   sql: string
-  /** MySQL: backtick names and # comments; PostgreSQL by default */
-  dialect?: 'postgresql' | 'mysql'
+  /** MySQL: backtick names and # comments; SQLite: any quotes; PostgreSQL by default */
+  dialect?: 'postgresql' | 'mysql' | 'sqlite'
   isSelectish: boolean
   resultColumns: QueryColumn[]
   /**
@@ -53,8 +53,9 @@ const AGGREGATE_FUNCS: string[] = [
 /** Heuristic: fails closed (returns "not clean") — conservative direction. */
 function isCleanSingleSourceSelect(
   sql: string,
-  mysql = false
+  dialect: 'postgresql' | 'mysql' | 'sqlite' = 'postgresql'
 ): { clean: boolean; schema?: string; table?: string; reason?: string } {
+  const mysql = dialect === 'mysql'
   let stripped = sql.replace(/\/\*[\s\S]*?\*\//g, ' ').replace(/--[^\n]*/g, ' ')
   if (mysql) stripped = stripped.replace(/#[^\n]*/g, ' ')
   const upper = stripped.toUpperCase()
@@ -86,7 +87,9 @@ function isCleanSingleSourceSelect(
   const afterFrom = stripped.slice(fromIdx + 6)
   const tablePart = afterFrom.replace(/^\s*(ONLY\s+)?/, '').trim()
 
-  const m = mysql
+  const m = dialect === 'sqlite'
+    ? tablePart.match(new RegExp(`^(${SQLITE_NAME})(\\s*\\.\\s*(${SQLITE_NAME}))?`))
+    : mysql
     ? tablePart.match(/^(`(?:[^`]|``)+`|[A-Za-z_][\w$]*)(\.(`(?:[^`]|``)+`|[A-Za-z_][\w$]*))?/)
     : tablePart.match(/^("[^"]+"|[A-Za-z_][\w$]*)(\.("[^"]+"|[A-Za-z_][\w$]*))?/)
   if (!m) {
@@ -105,7 +108,10 @@ function isCleanSingleSourceSelect(
   return { clean: true, schema, table }
 }
 
+const SQLITE_NAME = '"(?:[^"]|"")+"|`(?:[^`]|``)+`|\\[[^\\]]+\\]|[A-Za-z_\\u0080-\\uffff][\\w$\\u0080-\\uffff]*'
+
 function unquote(ident: string): string {
+  if (ident.startsWith('[') && ident.endsWith(']')) return ident.slice(1, -1)
   if (ident.startsWith('"') && ident.endsWith('"')) {
     return ident.slice(1, -1).replace(/""/g, '"')
   }
@@ -123,7 +129,7 @@ export async function planSafeEdit(input: EditPlanInput): Promise<SafeEditPlan> 
   }
 
   const mysql = input.dialect === 'mysql'
-  const scan = isCleanSingleSourceSelect(input.sql, mysql)
+  const scan = isCleanSingleSourceSelect(input.sql, input.dialect)
   if (!scan.clean) {
     return { ...base, reason: scan.reason ?? 'Result does not map to a single source table.' }
   }
@@ -135,7 +141,7 @@ export async function planSafeEdit(input: EditPlanInput): Promise<SafeEditPlan> 
   if (!lookupResult) {
     return {
       ...base,
-      reason: `Could not resolve table "${scan.table}"${scan.schema ? ` in ${mysql ? 'database' : 'schema'} "${scan.schema}"` : mysql ? ' in the current database' : ' on the search_path'} — metadata lookup failed.`
+      reason: `Could not resolve table "${scan.table}"${scan.schema ? ` in ${input.dialect === 'mysql' || input.dialect === 'sqlite' ? 'database' : 'schema'} "${scan.schema}"` : mysql ? ' in the current database' : input.dialect === 'sqlite' ? ' in this file' : ' on the search_path'} — metadata lookup failed.`
     }
   }
   const schema = lookupResult.schema
@@ -344,4 +350,75 @@ export function buildMysqlSelectRow(
     sql: `SELECT ${list} FROM ${quoteMy(schema)}.${quoteMy(table)} WHERE ${wheres.join(' AND ')} LIMIT 1`,
     params: pkValues.map((pv) => pv.value)
   }
+}
+
+// ---------------------------------------------------------------------------
+// SQLite: ? placeholders, "names"; a key may stand for several stored values
+// ---------------------------------------------------------------------------
+
+/** one key column with every value it may be stored as (a blob key reads as 0x… text) */
+export interface SqliteKeyValue {
+  column: string
+  values: unknown[]
+}
+
+function sqliteWhere(key: SqliteKeyValue[]): { sql: string; params: unknown[] } | null {
+  if (key.length === 0 || key.some((k) => k.values.length === 0 || k.values.some((v) => v === null || v === undefined))) return null
+  return {
+    sql: key
+      .map((k) => (k.values.length === 1 ? `${quoteIdent(k.column)} = ?` : `${quoteIdent(k.column)} IN (${k.values.map(() => '?').join(', ')})`))
+      .join(' AND '),
+    params: key.flatMap((k) => k.values)
+  }
+}
+
+export function buildSqliteInsert(
+  schema: string,
+  table: string,
+  values: Array<{ column: string; value: unknown }>,
+  returning: Array<{ key: string; column: string }> = []
+): { sql: string; params: unknown[] } {
+  const target = `${quoteIdent(schema)}.${quoteIdent(table)}`
+  const ret = returningList(returning)
+  if (values.length === 0) return { sql: `INSERT INTO ${target} DEFAULT VALUES${ret}`, params: [] }
+  return {
+    sql: `INSERT INTO ${target} (${values.map((v) => quoteIdent(v.column)).join(', ')}) VALUES (${values.map(() => '?').join(', ')})${ret}`,
+    params: values.map((v) => v.value)
+  }
+}
+
+export function buildSqliteUpdate(
+  schema: string,
+  table: string,
+  /** numeric: for a column without a type, the value to store where a number is stored now */
+  edits: Array<{ column: string; value: unknown; numeric?: unknown }>,
+  key: SqliteKeyValue[]
+): { sql: string; params: unknown[] } | null {
+  const where = sqliteWhere(key)
+  if (!where || edits.length === 0) return null
+  const sets = edits.map((x) => {
+    const c = quoteIdent(x.column)
+    return x.numeric === undefined ? `${c} = ?` : `${c} = CASE WHEN typeof(${c}) IN ('integer', 'real') THEN ? ELSE ? END`
+  })
+  return {
+    sql: `UPDATE ${quoteIdent(schema)}.${quoteIdent(table)} SET ${sets.join(', ')} WHERE ${where.sql}`,
+    params: [...edits.flatMap((x) => (x.numeric === undefined ? [x.value] : [x.numeric, x.value])), ...where.params]
+  }
+}
+
+export function buildSqliteDelete(schema: string, table: string, key: SqliteKeyValue[]): { sql: string; params: unknown[] } | null {
+  const where = sqliteWhere(key)
+  if (!where) return null
+  return { sql: `DELETE FROM ${quoteIdent(schema)}.${quoteIdent(table)} WHERE ${where.sql}`, params: where.params }
+}
+
+/** reads a saved row back by one key column, named as the result shows it */
+export function buildSqliteSelectRow(
+  schema: string,
+  table: string,
+  columns: Array<{ key: string; column: string }>,
+  keyColumn: string
+): string {
+  const list = columns.length ? columns.map((c) => `${quoteIdent(c.column)} AS ${quoteIdent(c.key)}`).join(', ') : '*'
+  return `SELECT ${list} FROM ${quoteIdent(schema)}.${quoteIdent(table)} WHERE ${quoteIdent(keyColumn)} = ?`
 }

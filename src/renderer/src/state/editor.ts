@@ -782,6 +782,8 @@ async cancelRun(tabId) {
     if (!sessionId) return
     const res = await window.api.query.cancel(tab.connectionId, sessionId)
     useUiStore.getState().pushToast('info', res.message ?? 'Cancellation requested.')
+    // stopping SQLite ends its process, and an open transaction with it
+    void get().refreshTxnState(tab.connectionId)
   },
 
   async loadMore(tabId) {
@@ -1246,15 +1248,21 @@ applyEdit(tabId, rowKey, column, oldValue, newValue, pkValues) {
   async commitTxn(connectionId) {
     const res = await window.api.txn.commit(connectionId)
     set((s) => ({ txnState: { ...s.txnState, [connectionId]: 'none' } }))
-    if (!res.ok) useUiStore.getState().pushToast('error', res.error?.message ?? 'Commit failed.')
-    else useUiStore.getState().pushToast('success', 'Transaction committed.')
+    if (!res.ok) {
+      useUiStore.getState().pushToast('error', res.error?.message ?? 'Commit failed.')
+      // SQLite keeps the transaction when the file is locked: it can be tried again
+      void get().refreshTxnState(connectionId)
+    } else useUiStore.getState().pushToast('success', 'Transaction committed.')
   },
 
   async rollbackTxn(connectionId) {
     const res = await window.api.txn.rollback(connectionId)
     set((s) => ({ txnState: { ...s.txnState, [connectionId]: 'none' } }))
-    if (!res.ok) useUiStore.getState().pushToast('error', res.error?.message ?? 'Rollback failed.')
-    else useUiStore.getState().pushToast('success', 'Transaction rolled back.')
+    if (!res.ok) {
+      useUiStore.getState().pushToast('error', res.error?.message ?? 'Rollback failed.')
+      // SQLite keeps the transaction when the file is locked: it can be tried again
+      void get().refreshTxnState(connectionId)
+    } else useUiStore.getState().pushToast('success', 'Transaction rolled back.')
   },
 
   setTxnState(connectionId, state) {

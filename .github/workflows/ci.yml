@@ -52,7 +52,8 @@ jobs:
 
       - uses: actions/setup-node@v4
         with:
-          node-version: 22
+          # the Node that Electron runs: built-in SQLite differs between versions
+          node-version: 24
           cache: 'npm'
 
       - run: npm ci

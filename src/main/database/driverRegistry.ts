@@ -9,23 +9,30 @@ import type {
 } from './DatabaseDriver'
 import { PostgresDriverSession } from './PostgresDriver'
 import { MysqlDriverSession } from './MysqlDriver'
-import { createSshTunnel } from './ssh'
-import type { ConnectionTestResult, DatabaseEngine } from '@shared/models/connection'
+import { SqliteDriverSession } from './SqliteDriver'
+import { DatabaseError } from './errors'
+import { createSshTunnel, type TunnelHandle } from './ssh'
+import type { ConnectionTestResult, DatabaseEngine, DbConnection } from '@shared/models/connection'
+
+const SESSIONS: Record<DatabaseEngine, (c: DbConnection, password: string | null, tunnel?: TunnelHandle) => DriverSession> = {
+  postgresql: (c, password, tunnel) => new PostgresDriverSession(c, password, tunnel),
+  mysql: (c, password, tunnel) => new MysqlDriverSession(c, password, tunnel),
+  // a file: no password and no tunnel
+  sqlite: (c) => new SqliteDriverSession(c)
+}
 
 export const driverRegistry: DatabaseDriverRegistry = {
   forEngine(engine: DatabaseEngine): DriverFactory {
-    if (engine !== 'postgresql' && engine !== 'mysql') {
-      throw new Error(`Unsupported engine: ${String(engine)}`)
-    }
-    const Session = engine === 'mysql' ? MysqlDriverSession : PostgresDriverSession
+    const create = SESSIONS[engine]
+    if (!create) throw new Error(`Unsupported engine: ${String(engine)}`)
     return {
       engine,
       async test(options: DriverConnectOptions): Promise<ConnectionTestResult> {
         const password = await options.secretProvider()
-        const tunnel = options.connection.config.ssh?.enabled
+        const tunnel = engine !== 'sqlite' && options.connection.config.ssh?.enabled
           ? await createTunnelSafe(options)
           : undefined
-        const session = new Session(options.connection, password ?? null, tunnel)
+        const session = create(options.connection, password ?? null, tunnel)
         try {
           const probe = await session.probe()
           if (probe.ok) {
@@ -43,14 +50,14 @@ export const driverRegistry: DatabaseDriverRegistry = {
       },
       async connect(options: DriverConnectOptions): Promise<DriverSession> {
         const password = await options.secretProvider()
-        const tunnel = options.connection.config.ssh?.enabled
+        const tunnel = engine !== 'sqlite' && options.connection.config.ssh?.enabled
           ? await createTunnelSafe(options)
           : undefined
-        const session = new Session(options.connection, password ?? null, tunnel)
+        const session = create(options.connection, password ?? null, tunnel)
         const probe = await session.probe()
         if (!probe.ok) {
           await session.dispose()
-          throw new Error(probe.error?.message ?? 'Connection failed.')
+          throw new DatabaseError(probe.error ?? { message: 'Connection failed.' })
         }
         return session
       }
