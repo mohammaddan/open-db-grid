@@ -1,7 +1,7 @@
 {
   "name": "opendbgrid",
   "productName": "OpenDBGrid",
-  "version": "0.30.0",
+  "version": "0.31.0",
   "description": "A modern, cross-platform database GUI client & data grid for PostgreSQL, MySQL and SQLite.",
   "main": "./out/main/index.js",
   "author": "OpenDBGrid",
