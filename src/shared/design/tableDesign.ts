@@ -135,6 +135,8 @@ export interface ApplyDesignRequest {
   statements: PlannedStatement[]
   after: PlannedStatement[]
   lockTimeoutMs: number
+  /** MySQL schema diff: mysqlSnapshotKey of the target that was compared; applying refuses if it changed */
+  snapshotKey?: string
 }
 
 export interface ApplyDesignResult {
@@ -171,6 +173,8 @@ export type DesignOp =
   | 'validate-constraint'
   // MySQL: every change in one ALTER TABLE
   | 'alter-table'
+  // MySQL schema diff: a view, routine, trigger or event, or a foreign key change
+  | 'object'
 
 export interface PlannedStatement {
   sql: string
@@ -181,6 +185,17 @@ export interface PlannedStatement {
   changes?: number
   /** what in a combined statement needs a yes from the user */
   reasons?: string[]
+  /** MySQL: settings the server stores with a routine, trigger or event, so they have to be in force */
+  session?: StatementSession
+  /** MySQL: when this fails, puts back what the statement before it dropped */
+  restore?: { sql: string; session: StatementSession }
+}
+
+export interface StatementSession {
+  /** none is stored with a view */
+  sqlMode?: string
+  collation: string
+  timeZone?: string
 }
 
 export interface DesignPlan {

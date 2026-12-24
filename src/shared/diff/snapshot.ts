@@ -6,6 +6,7 @@
 // has to set search_path to the target schema.
 
 import type { TableDesign } from '../design/tableDesign'
+import type { MysqlSnapshot } from './mysqlDiff'
 
 export interface SnapshotTrigger {
   name: string
@@ -108,4 +109,6 @@ export interface SchemaSnapshot {
   schemaExtensions: string[]
   /** what the schema has that the diff does not look at: '2 domains' */
   notCompared: string[]
+  /** a MySQL database: everything is in here, and the PostgreSQL lists are empty */
+  mysql?: MysqlSnapshot
 }

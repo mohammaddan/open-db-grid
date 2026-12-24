@@ -204,6 +204,23 @@ every database the user can see is listed). Tested against MySQL 8.4; MariaDB is
   being cut; decimals can still be rounded. It is refused while a transaction is open, which the
   change would otherwise commit. Engine and collation are shown, not edited; MySQL can't rename
   checks and foreign keys.
+- **Schema diff** (MySQL 8.0.16+): right-click a database → **Compare with…**, or *Compare Schemas…*
+  in the palette. It compares tables, views, functions, procedures, triggers and events of two
+  databases, on one connection or two. Not counted as differences: `AUTO_INCREMENT` counters,
+  `DEFINER`, column order, names of checks and foreign keys, and the database's own name in code
+  (`shop.orders` becomes `shop_copy.orders`; text in strings is left alone, dynamic SQL too).
+  Untick what you want to leave as it is, then **Apply** runs the rest from the dialog. MySQL
+  commits every statement by itself, so if one fails the dialog lists what was applied, what failed
+  and what did not run, and compares again. A changed trigger, routine or event has to be dropped
+  first; if creating the new one fails, the old one is put back, or its code is shown when your
+  account may not create it. Each keeps the `sql_mode` (events
+  also the time zone) it was written under, and you become its definer. Applying is refused if the
+  target changed since the comparison, while a transaction is open, and on read-only connections.
+  *Copy script* gives a script for the `mysql` client. MySQL hides triggers, events and routines
+  from accounts without the privilege for them: the dialog says so, and what only the other side has
+  is then not listed and never dropped. A foreign key's columns change at both ends or not at all.
+  Different storage engines, partitions and
+  virtual/stored columns are listed for you to do by hand.
 
 ## 5. How read-only mode works (three layers)
 
@@ -308,7 +325,7 @@ with rows, new indexes can be built `CONCURRENTLY` and new foreign keys checked 
 commit, so writes are blocked only briefly. Inside an open transaction the change joins it.
 Drops and type changes follow Settings → Safety; read-only connections cannot change tables.
 
-**Schema diff**: right-click a schema → **Compare with…**, or *Compare Schemas…* in the palette.
+**Schema diff** (PostgreSQL; for MySQL see §4): right-click a schema → **Compare with…**, or *Compare Schemas…* in the palette.
 Pick a target (the schema to change) and a source (what it should look like), on one connection or
 two, and see every table, view, materialized view, function, sequence and enum type that differs,
 side by side as SQL. The migration script makes the target match: one transaction in dependency
@@ -360,11 +377,11 @@ Hints in the toolbar, tooltips and command palette always show the keys in effec
 ## 9. Running the tests
 
 ```bash
-npm run test:unit                    # 307 unit tests (no external deps)
+npm run test:unit                    # 319 unit tests (no external deps)
 
 npm run db:up                        # dockerized PostgreSQL 16 on 127.0.0.1:54329
 npm run db:mysql:up                  # dockerized MySQL 8.4 on 127.0.0.1:33069
-npm run test:integration             # 213 tests: 148 PostgreSQL, 65 MySQL
+npm run test:integration             # 228 tests: 148 PostgreSQL, 80 MySQL
 npm run db:down
 npm run db:mysql:down
 
@@ -384,7 +401,9 @@ paging and sort, filters (a `?` in values and names), edits with `AUTO_INCREMENT
 import (100k typed rows, error lines with and without a row from MySQL, foreign keys, JSON, strict
 mode on lenient sessions, cancel inside a transaction), query plans (tree, ANALYZE, classic fallback, rollback of ANALYZE), and the table designer (a
 comment-only change on every kind of column leaves the rest of the table's DDL identical, combined changes, failure
-without strict mode, partial failure, stale tables, open transactions, lock timeout, cancel).
+without strict mode, partial failure, stale tables, open transactions, lock timeout, cancel), and the schema diff (apply the plan, compare again,
+find nothing: whole databases, foreign keys whose columns change type, collations, trigger order, stored `sql_mode`; left-out
+objects, a limited account, a failure halfway, a changed target).
 
 Headless sanity check (CI): `xvfb-run -a electron scripts/full-app-check.js --no-sandbox` —
 verifies the real main process boots, the IPC bridge is present, and React mounts.
@@ -415,8 +434,7 @@ lists every action with its current keys.
 
 ## 11. Known limitations
 
-- **Not yet for MySQL** (hidden for MySQL connections): schema diff and "One transaction"
-  script runs. Query results don't link foreign-key cells to their tables
+- **Not yet for MySQL** (hidden for MySQL connections): "One transaction" script runs. Query results don't link foreign-key cells to their tables
   (table tabs do). MariaDB is untested.
 - MySQL session state (`SET`, user variables, temporary tables) lasts one statement outside a
   transaction; see §4.
@@ -440,13 +458,13 @@ lists every action with its current keys.
   storage options and column order are not edited there (column order cannot change in
   PostgreSQL without recreating the table).
 - The schema diff matches by name, so a renamed table or column shows as one removed and one added.
-  It does not compare partitions, row security policies, domains, composite types, aggregates,
+  It compares databases of one engine, not MySQL with PostgreSQL. For PostgreSQL it does not compare partitions, row security policies, domains, composite types, aggregates,
   foreign tables, privileges or owners, and needs PostgreSQL 10 or later.
 - Linux builds only (AppImage, .deb); macOS and Windows packages are not published yet.
 - Single-window workspace (no detachable result panes).
 
 ## 12. Recommended next features
 
-1. **MySQL schema diff** and **SQLite** for local files — the registry
+1. **SQLite** for local files — the registry
    and shared SQL utilities already take a dialect.
 2. **macOS and Windows packages** (signed), using the same auto-update pipeline.

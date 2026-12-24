@@ -53,7 +53,7 @@ interface UiState {
   /** an import is running: the dialog must stay open */
   importBusy: boolean
   designDialog: DesignDialogRequest | null
-  /** a table change is running: the designer must stay open */
+  /** a table change is running: the designer or schema diff must stay open */
   designBusy: boolean
   /** the designer has edits that were not applied: closing asks first */
   designDirty: boolean
@@ -157,7 +157,8 @@ export const useUiStore = create<UiState>((set) => ({
   openDiff: (req) => {
     if (!refused(req.connectionId, 'diff')) set({ diffDialog: req, paletteOpen: false })
   },
-  closeDiff: () => set({ diffDialog: null }),
+  // MySQL applies from the dialog, with the designer's machinery
+  closeDiff: () => set((s) => (s.designBusy ? {} : { diffDialog: null })),
   requestConfirm: (req) => set({ confirm: req }),
   dismissConfirm: () => set({ confirm: null }),
   requestPrompt: (req) => set({ prompt: req }),

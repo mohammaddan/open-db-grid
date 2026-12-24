@@ -25,8 +25,11 @@ import type { DriverSession } from './DatabaseDriver'
 import type { createSshTunnel } from './ssh'
 import { DatabaseError, cleanErrorMessage } from './errors'
 import { loadMysqlTableDesign, prepareDesignSession } from './mysqlDesign'
+import { loadMysqlSnapshot } from './mysqlSnapshot'
+import { mysqlSnapshotKey, withoutDefiner } from '@shared/diff/mysqlDiff'
+import type { SchemaSnapshot } from '@shared/diff/snapshot'
 import { designFingerprint } from '@shared/design/tableDesign'
-import type { ApplyDesignRequest, ApplyDesignResult, LoadedTableDesign } from '@shared/design/tableDesign'
+import type { ApplyDesignRequest, ApplyDesignResult, LoadedTableDesign, StatementSession } from '@shared/design/tableDesign'
 import { ImportCancelled, insertFileIntoTable } from './mysqlImport'
 import type { CopyFileInput } from './postgresImport'
 import { ImportParseError } from '@shared/import/parse'
@@ -1687,6 +1690,8 @@ export class MysqlDriverSession implements DriverSession {
     const lockSeconds = Math.min(31_536_000, Math.max(1, Math.round((Number(req.lockTimeoutMs) || 0) / 1000)))
     const statements = [...req.statements, ...req.after]
     let done = 0
+    // differs from `done` when what a failed statement replaced was put back
+    let failedAt: number | undefined
     const step = async (): Promise<void> => {
       await job.killing
       if (job.cancelled) throw new DatabaseError({ message: 'Cancelled.', code: 'ODG_DESIGN_CANCELLED' })
@@ -1708,14 +1713,54 @@ export class MysqlDriverSession implements DriverSession {
           }
           if (!now.editable) throw new DatabaseError({ message: now.reason ?? 'This table cannot be edited here.' })
         }
-        for (const st of statements) {
-          await step()
-          job.running = true
+        if (req.snapshotKey !== undefined && mysqlSnapshotKey(await loadMysqlSnapshot(q, req.schema)) !== req.snapshotKey) {
+          throw new DatabaseError({
+            message: `The database ${req.schema} was changed since it was compared, so nothing was applied. Compare again.`,
+            code: 'ODG_DESIGN_STALE'
+          })
+        }
+        await q.rows(`USE ${quoteIdentIn('mysql', req.schema)}`)
+        // a routine keeps the sql_mode it was created under: set its own, then go back
+        const base = (await q.rows<{ m: string; c: string; z: string }>(
+          'SELECT @@SESSION.sql_mode AS m, @@SESSION.collation_connection AS c, @@SESSION.time_zone AS z'
+        ))[0]
+        const lit = (v: string): string => quoteLiteralIn('mysql', v)
+        const setSession = (s: StatementSession): Promise<unknown> =>
+          q.rows(`SET SESSION sql_mode = ${lit(s.sqlMode ?? base.m)}, collation_connection = ${lit(s.collation)}, time_zone = ${lit(s.timeZone ?? base.z)}`)
+        const runIn = async (sql: string, s?: StatementSession): Promise<void> => {
+          if (!s) return void (await run(c, sql))
+          await setSession(s)
           try {
-            await run(c, st.sql)
+            await run(c, sql)
+          } finally {
+            await setSession({ sqlMode: base.m, collation: base.c }).catch(() => undefined)
+          }
+        }
+        for (const st of statements) {
+          try {
+            await step()
+            job.running = true
+            await runIn(st.sql, st.session)
             done++
           } catch (err) {
             const info = job.cancelled ? { message: 'Cancelled.', code: 'ODG_DESIGN_CANCELLED' } : toDesignError(err, st.sql, lockSeconds).info
+            // cancelled right after a drop, or the new version was refused: the old one comes back
+            if (st.restore) {
+              job.running = false
+              await job.killing
+              const { sql, session: own } = st.restore
+              const attempt = (text: string): Promise<boolean> => runIn(text, own).then(() => true, () => false)
+              const asBefore = await attempt(sql)
+              // someone else's name takes a privilege of its own
+              const back = asBefore || (await attempt(withoutDefiner(sql)))
+              failedAt = done
+              if (back) {
+                done--
+                info.hint = asBefore ? 'The old version was put back.' : 'The old version was put back, with you as its definer.'
+              } else info.message += ` The old version could not be put back; its code was: ${st.restore.sql}`
+              throw new DatabaseError({ ...info, statementIndex: failedAt })
+            }
+            failedAt = done
             throw new DatabaseError({ ...info, statementIndex: done })
           } finally {
             job.running = false
@@ -1730,13 +1775,14 @@ export class MysqlDriverSession implements DriverSession {
         throw new DatabaseError({
           ...info,
           message: `${kept} applied and cannot be undone; the rest was not. ${info.message}`,
-          detail: statements[done]?.sql,
+          detail: statements[failedAt ?? done]?.sql,
           code: 'ODG_DESIGN_PARTIAL',
-          statementIndex: undefined
+          // the designer reloads the table; the schema diff lists what ran
+          statementIndex: req.snapshotKey === undefined ? undefined : failedAt
         })
       }
       if (info.code === 'ODG_DESIGN_CANCELLED')
-        throw new DatabaseError({ message: 'Cancelled. The table was not changed.', code: 'ODG_DESIGN_CANCELLED' })
+        throw new DatabaseError({ message: `Cancelled. ${req.snapshotKey === undefined ? 'The table' : 'The database'} was not changed.`, code: 'ODG_DESIGN_CANCELLED' })
       throw new DatabaseError(info)
     } finally {
       this.designs.delete(req.applyId)
@@ -1757,8 +1803,12 @@ export class MysqlDriverSession implements DriverSession {
     }
   }
 
-  async schemaSnapshot(): Promise<never> {
-    throw NOT_AVAILABLE('Schema diff')
+  async schemaSnapshot(schema: string): Promise<SchemaSnapshot> {
+    try {
+      return await this.withDesignConnection((_c, q) => loadMysqlSnapshot(q, schema))
+    } catch (err) {
+      throw toDesignError(err)
+    }
   }
   /**
    * The plan as MySQL's tree (EXPLAIN FORMAT=TREE; EXPLAIN ANALYZE prints the

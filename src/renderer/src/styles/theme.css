@@ -5997,6 +5997,45 @@ button.status-item.update-notice:hover {
   text-align: left;
   cursor: pointer;
 }
+.diff-line {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+}
+.diff-line .diff-item {
+  min-width: 0;
+  flex: 1;
+}
+.diff-line input,
+.diff-all input {
+  margin: 0;
+  flex-shrink: 0;
+}
+.diff-all {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 12px;
+  color: var(--fg-dim);
+}
+.diff-report > div {
+  flex: 1;
+  min-width: 0;
+}
+.diff-report ol {
+  max-height: 130px;
+  margin: 6px 0 0;
+  padding-left: 26px;
+  overflow: auto;
+}
+.diff-report li code {
+  word-break: break-word;
+}
+.diff-report li.ok,
+.diff-report li.skipped,
+.diff-report li.back {
+  color: var(--fg-dim);
+}
 .diff-item:hover,
 .diff-item.active {
   background: var(--active-bg);

@@ -34,7 +34,7 @@ import {
   type SnapshotView
 } from './snapshot'
 
-export type ObjectKind = 'table' | 'view' | 'matview' | 'function' | 'procedure' | 'sequence' | 'type'
+export type ObjectKind = 'table' | 'view' | 'matview' | 'function' | 'procedure' | 'sequence' | 'type' | 'event'
 export type DiffStatus = 'added' | 'removed' | 'changed' | 'same'
 
 export interface DiffEntry {

@@ -358,6 +358,25 @@ export function parseCreateTable(schema: string, table: string, createSql: strin
   return design
 }
 
+/** What follows the column list: storage options (no row counter, no comment) and partitioning. */
+export function parseTableTail(createSql: string): { options: Record<string, string>; partitionBy: string } {
+  const c = new Cursor(unwrapVersionComments(createSql))
+  while (!c.done && c.peek()!.raw !== '(') c.next()
+  c.group()
+  const options: Record<string, string> = {}
+  while (!c.done) {
+    if (c.is('PARTITION', 'BY')) return { options, partitionBy: c.rest() }
+    c.accept('DEFAULT')
+    let name = c.next()!.raw.toUpperCase()
+    while (!c.done && c.peek()!.kind === 'word' && !c.is('PARTITION', 'BY') && c.peek(1)?.raw === '=') name += ' ' + c.next()!.raw.toUpperCase()
+    c.accept('=')
+    const group = c.group()
+    const value = group !== null ? `(${group})` : (c.next()?.raw ?? '')
+    if (name !== 'AUTO_INCREMENT' && name !== 'COMMENT') options[name] = value
+  }
+  return { options, partitionBy: '' }
+}
+
 // ---------------------------------------------------------------------------
 // Writing the change
 // ---------------------------------------------------------------------------
@@ -447,6 +466,8 @@ function validateMysql(d: TableDesign, original: TableDesign | null, shrunk: Des
   const label = (c: DesignConstraint): string => (c.kind === 'p' ? 'The primary key' : c.name ? `"${c.name}"` : 'A new constraint')
   const needsPrefix = (key: string): boolean => LONG_TYPE.test(live.find((c) => c.key === key)?.type.trim() ?? '')
   for (const c of cons) {
+    // from the schema diff: SQL as the server printed it
+    if (!c.originalName && c.definition) continue
     if (c.originalName) {
       if (c.kind === 'p' && c.columns.some((k) => !liveKeys.has(k)))
         errors.push('The primary key uses a dropped column: drop the key too, and add a new one if the table needs it.')
@@ -476,6 +497,7 @@ function validateMysql(d: TableDesign, original: TableDesign | null, shrunk: Des
       if (!lower) errors.push(`Index "${i.originalName}" needs a name.`)
       continue
     }
+    if (i.definition) continue
     const name = i.name ? `Index "${i.name}"` : 'A new index'
     if (i.columns.length === 0) errors.push(`${name} needs at least one column.`)
     if (i.columns.some((k) => !liveKeys.has(k))) errors.push(`${name} uses a column that is being dropped.`)
@@ -546,8 +568,9 @@ export function planMysqlDesign(original: TableDesign | null, draftIn: TableDesi
   const finalTable = `${schema}.${id(draft.name.trim())}`
 
   const constraintSql = (c: DesignConstraint): string => {
-    if (c.kind === 'p') return `PRIMARY KEY (${cols(c.columns)})`
+    if (c.kind === 'p') return c.definition || `PRIMARY KEY (${cols(c.columns)})`
     const name = c.name.trim() ? `CONSTRAINT ${id(c.name.trim())} ` : ''
+    if (c.definition) return name + c.definition
     if (c.kind === 'c') return `${name}CHECK (${c.check.trim()})`
     let s = `${name}FOREIGN KEY (${cols(c.columns)}) REFERENCES ${id(c.refSchema.trim() || draft.schema)}.${id(c.refTable.trim())} (${c.refColumns.map(id).join(', ')})`
     if (c.onDelete !== 'a') s += ` ON DELETE ${FK_ACTIONS[c.onDelete]}`
@@ -555,6 +578,10 @@ export function planMysqlDesign(original: TableDesign | null, draftIn: TableDesi
     return s
   }
   const indexSql = (i: DesignIndex): string => {
+    if (i.definition) {
+      const [, word, rest] = /^(UNIQUE |FULLTEXT |SPATIAL )?([\s\S]*)$/.exec(i.definition)!
+      return `${word ?? ''}INDEX ${id(i.name.trim())} ${rest}`
+    }
     const kind = i.method === 'fulltext' ? 'FULLTEXT ' : i.method === 'spatial' ? 'SPATIAL ' : i.unique ? 'UNIQUE ' : ''
     const parts = i.columns.map((k) => {
       const length = i.method === 'btree' ? i.prefixes?.[k] : undefined
