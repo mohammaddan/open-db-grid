@@ -1,10 +1,10 @@
 // Table designer: edit a table's columns, keys and indexes (or create a new
-// table), review the SQL, then apply it: in one transaction on PostgreSQL, as one
-// ALTER TABLE on MySQL. The SQL comes from @shared/design; main runs exactly the
+// table), review the SQL, then apply it: in one transaction on PostgreSQL and
+// SQLite, as one ALTER TABLE on MySQL. The SQL comes from @shared/design; main runs exactly the
 // reviewed statements.
 
 import { useEffect, useMemo, useRef, useState } from 'react'
-import { AlertTriangle, CheckCircle2, Code2, Loader2, Plus, RotateCcw, Trash2, Undo2, X } from 'lucide-react'
+import { AlertTriangle, ArrowDown, ArrowUp, CheckCircle2, Code2, Loader2, Plus, RotateCcw, Trash2, Undo2, X } from 'lucide-react'
 import { useUiStore } from '@renderer/state/ui'
 import { useConnectionsStore } from '@renderer/state/connections'
 import { useEditorStore, pendingChangeCount } from '@renderer/state/editor'
@@ -12,6 +12,7 @@ import { useExplorerStore } from '@renderer/state/explorer'
 import { useSettingsStore } from '@renderer/state/settings'
 import { useEngine } from '@renderer/lib/engine'
 import { mysqlPlanAsScript, normalizeType, planMysqlDesign, withMysqlCascades } from '@shared/design/mysqlDesign'
+import { normalizeSqliteType, planSqliteDesign, sqlitePlanAsScript } from '@shared/design/sqliteDesign'
 import type { SqlDialect } from '@shared/sql/dialect'
 import {
   FK_ACTIONS,
@@ -44,6 +45,12 @@ const MYSQL_TYPES = [
   'varchar(255)', 'char(1)', 'text', 'mediumtext', 'longtext', 'json', "enum('a','b')", "set('a','b')",
   'date', 'datetime', 'datetime(6)', 'timestamp', 'time', 'year', 'binary(16)', 'varbinary(255)', 'blob', 'longblob', 'bit(1)', 'point'
 ]
+const SQLITE_TYPES = ['INTEGER', 'TEXT', 'REAL', 'BLOB', 'NUMERIC', 'BOOLEAN', 'DATE', 'DATETIME', 'VARCHAR(255)', 'DECIMAL(12,2)', 'JSON', 'ANY']
+const TYPES: Record<SqlDialect, string[]> = { postgresql: COMMON_TYPES, mysql: MYSQL_TYPES, sqlite: SQLITE_TYPES }
+const PLANNERS = { postgresql: planDesign, mysql: planMysqlDesign, sqlite: planSqliteDesign }
+/** a type in one spelling, to tell a real change */
+const sameType = (dialect: SqlDialect, a: string, b: string): boolean =>
+  dialect === 'mysql' ? normalizeType(a) === normalizeType(b) : dialect === 'sqlite' ? normalizeSqliteType(a) === normalizeSqliteType(b) : a.trim() === b
 /** types an index can cover by their first characters or bytes */
 const PREFIXABLE = /^(char|varchar|binary|varbinary|(tiny|medium|long)?(text|blob))\b/i
 const MYSQL_INDEX_METHODS = ['btree', 'fulltext', 'spatial']
@@ -74,6 +81,7 @@ function DesignerBody(props: { connectionId: string; schema: string; table?: str
   const conn = useConnectionsStore((s) => s.connections.find((c) => c.id === connectionId))
   const dialect: SqlDialect = useEngine(connectionId)
   const mysql = dialect === 'mysql'
+  const sqlite = dialect === 'sqlite'
   const openReadOnly = useConnectionsStore((s) => s.openInfo[connectionId]?.readOnly ?? false)
   const inTxn = useEditorStore((s) => s.txnState[connectionId] === 'open')
   const readOnly = openReadOnly || conn?.accessMode === 'read-only'
@@ -124,16 +132,17 @@ function DesignerBody(props: { connectionId: string; schema: string; table?: str
   }, [draft, original])
   const isNew = !original
   // CONCURRENTLY and NOT VALID foreign keys: after a commit, never on partitioned tables
-  const laterSteps = !mysql && !isNew && !inTxn && loaded?.relkind !== 'partitioned'
+  const laterSteps = dialect === 'postgresql' && !isNew && !inTxn && loaded?.relkind !== 'partitioned'
   const editable = isNew || !!loaded?.editable
-  const plan = useMemo(() => (mysql ? planMysqlDesign : planDesign)(original, draft), [mysql, original, draft])
+  const plan = useMemo(() => PLANNERS[dialect](original, draft), [dialect, original, draft])
   // keys of constraints and indexes that go away with a dropped column
   const cascaded = useMemo(() => {
     const { design } = mysql ? withMysqlCascades(draft) : withCascadedDrops(draft)
     return new Set([...design.constraints, ...design.indexes].filter((x) => x.dropped).map((x) => x.key))
   }, [mysql, draft])
-  // MySQL commits an open transaction before any table change: never do that to the user's work
-  const txnBlocks = mysql && inTxn
+  // MySQL commits an open transaction before any table change: never do that to the user's work.
+  // SQLite can't switch foreign keys off inside one, and a rebuild needs that
+  const txnBlocks = inTxn && (mysql || !!plan.rebuild)
   const total = plan.statements.length + plan.after.length
   // MySQL puts many changes into one statement
   const changes = [...plan.statements, ...plan.after].reduce((n, s) => n + (s.changes ?? 1), 0)
@@ -163,8 +172,9 @@ function DesignerBody(props: { connectionId: string; schema: string; table?: str
     })
 
   const addColumn = (): void => {
-    const c = { ...newColumn(nextKey()), name: '', ...(mysql ? { type: 'varchar(255)' } : {}) }
-    if (isNew && draft.columns.length === 0) Object.assign(c, { name: 'id', type: 'bigint', identity: mysql ? 'd' : 'a', nullable: false })
+    const c = { ...newColumn(nextKey()), name: '', ...(mysql ? { type: 'varchar(255)' } : sqlite ? { type: 'TEXT' } : {}) }
+    // SQLite numbers an INTEGER primary key by itself
+    if (isNew && draft.columns.length === 0) Object.assign(c, { name: 'id', type: sqlite ? 'INTEGER' : 'bigint', identity: sqlite ? '' : mysql ? 'd' : 'a', nullable: false })
     setDraft((d) => {
       const next = { ...d, columns: [...d.columns, c] }
       // the first column of a new table becomes its primary key
@@ -174,6 +184,15 @@ function DesignerBody(props: { connectionId: string; schema: string; table?: str
     })
     setTimeout(() => document.querySelector<HTMLInputElement>('.designer-col-row:last-child .designer-col-name')?.focus(), 0)
   }
+  /** SQLite: the order of the columns can be changed */
+  const moveColumn = (key: string, by: -1 | 1): void =>
+    setDraft((d) => {
+      const at = d.columns.findIndex((c) => c.key === key)
+      if (at < 0 || !d.columns[at + by]) return d
+      const columns = [...d.columns]
+      ;[columns[at], columns[at + by]] = [columns[at + by], columns[at]]
+      return { ...d, columns }
+    })
   const addConstraint = (kind: DesignConstraint['kind']): void => {
     const c = newConstraint(nextKey(), kind)
     if (kind === 'p') c.name = suggestName(draft, 'p', [], dialect)
@@ -304,7 +323,7 @@ function DesignerBody(props: { connectionId: string; schema: string; table?: str
 
   const openInEditor = (): void => {
     const editor = useEditorStore.getState()
-    editor.newQueryTab(connectionId, mysql ? mysqlPlanAsScript(plan) : planAsScript(plan, inTxn))
+    editor.newQueryTab(connectionId, mysql ? mysqlPlanAsScript(plan) : (sqlite ? sqlitePlanAsScript : planAsScript)(plan, inTxn))
     // the edits now live in the query tab: no "discard?" question
     useUiStore.getState().setDesignDirty(false)
     onClose()
@@ -374,11 +393,13 @@ function DesignerBody(props: { connectionId: string; schema: string; table?: str
               )}
               {txnBlocks && (
                 <div className="import-banner error">
-                  <AlertTriangle size={14} /> A transaction is open on this connection. MySQL cannot change a table inside
-                  one: commit or roll back first.
+                  <AlertTriangle size={14} /> A transaction is open on this connection.{' '}
+                  {mysql
+                    ? 'MySQL cannot change a table inside one: commit or roll back first.'
+                    : 'SQLite has to rebuild the table for this change, which it cannot do inside one: commit or roll back first.'}
                 </div>
               )}
-              {inTxn && !mysql && (
+              {inTxn && !txnBlocks && (
                 <div className="import-banner">
                   <AlertTriangle size={14} /> A transaction is open on this connection. The change joins it and is kept
                   only when you commit.
@@ -403,20 +424,22 @@ function DesignerBody(props: { connectionId: string; schema: string; table?: str
                     aria-label="Table name"
                   />
                 </label>
-                <label className="grow">
-                  <span>Comment</span>
-                  <input
-                    className="designer-input"
-                    value={draft.comment}
-                    onChange={(e) => patch({ comment: e.target.value })}
-                    placeholder="What this table holds"
-                    disabled={!editable || running}
-                    aria-label="Table comment"
-                  />
-                </label>
+                {!sqlite && (
+                  <label className="grow">
+                    <span>Comment</span>
+                    <input
+                      className="designer-input"
+                      value={draft.comment}
+                      onChange={(e) => patch({ comment: e.target.value })}
+                      placeholder="What this table holds"
+                      disabled={!editable || running}
+                      aria-label="Table comment"
+                    />
+                  </label>
+                )}
                 {loaded?.options && (
                   <label>
-                    <span>Engine and collation</span>
+                    <span>{sqlite ? 'Options' : 'Engine and collation'}</span>
                     <span className="designer-readonly designer-options">{loaded.options}</span>
                   </label>
                 )}
@@ -453,6 +476,7 @@ function DesignerBody(props: { connectionId: string; schema: string; table?: str
                     onPatch={patchColumn}
                     onRemoveNew={(k) => removeNew('columns', k)}
                     onAdd={addColumn}
+                    onMove={sqlite ? moveColumn : undefined}
                   />
                 )}
                 {section === 'constraints' && (
@@ -566,14 +590,17 @@ function ColumnsEditor(props: {
   onPatch: (key: string, p: Partial<DesignColumn>) => void
   onRemoveNew: (key: string) => void
   onAdd: () => void
+  onMove?: (key: string, by: -1 | 1) => void
 }): JSX.Element {
-  const { draft, original, dialect, onPatch, onRemoveNew, onAdd } = props
+  const { draft, original, dialect, onPatch, onRemoveNew, onAdd, onMove } = props
   const mysql = dialect === 'mysql'
+  const sqlite = dialect === 'sqlite'
+  const pg = dialect === 'postgresql'
   const orig = new Map((original?.columns ?? []).map((c) => [c.key, c]))
   return (
-    <div className="designer-list">
+    <div className={'designer-list' + (sqlite ? ' designer-sqlite' : '')}>
       <datalist id="designer-types">
-        {(mysql ? MYSQL_TYPES : COMMON_TYPES).map((t) => (
+        {TYPES[dialect].map((t) => (
           <option key={t} value={t} />
         ))}
       </datalist>
@@ -582,13 +609,13 @@ function ColumnsEditor(props: {
         <span>Type</span>
         <span title="NOT NULL">Not null</span>
         <span>Default</span>
-        <span>Comment</span>
+        {!sqlite && <span>Comment</span>}
         <span />
       </div>
-      {draft.columns.map((c) => {
+      {draft.columns.map((c, at) => {
         const o = orig.get(c.key)
         const locked = !!c.generatedExpr || c.inherited
-        const typeChanged = !!o && (mysql ? normalizeType(c.type) !== normalizeType(o.type) : c.type.trim() !== o.type)
+        const typeChanged = !!o && !sameType(dialect, c.type, o.type)
         const kept = [c.collation, c.extra].filter(Boolean).join(' ')
         const changed = !o || (o && JSON.stringify({ ...o, using: '' }) !== JSON.stringify({ ...c, using: '' }))
         return (
@@ -608,7 +635,7 @@ function ColumnsEditor(props: {
                 value={c.type}
                 onChange={(e) => onPatch(c.key, { type: e.target.value })}
                 disabled={c.dropped || locked}
-                title={mysql && kept ? `Kept as it is: ${kept}` : undefined}
+                title={!pg && kept ? `Kept as it is: ${kept}` : undefined}
                 aria-label={`Type of ${c.name || 'new column'}`}
               />
               <input
@@ -623,9 +650,9 @@ function ColumnsEditor(props: {
                 <span className="designer-readonly mono" title="Generated column: its expression is not edited here">
                   = {c.generatedExpr}
                 </span>
-              ) : c.identity && o && !mysql ? (
+              ) : c.identity && o && pg ? (
                 <span className="designer-readonly">identity ({c.identity === 'a' ? 'always' : 'by default'})</span>
-              ) : !o || mysql ? (
+              ) : !o || !pg ? (
                 <span className="designer-default">
                   <select
                     value={c.identity}
@@ -634,12 +661,18 @@ function ColumnsEditor(props: {
                       onPatch(c.key, mysql && identity ? { identity, nullable: false } : { identity })
                     }}
                     disabled={c.dropped}
-                    aria-label={mysql ? `Value of ${c.name || 'new column'}` : 'Identity'}
-                    title={mysql ? 'Number the rows automatically' : 'Fill the column from a sequence'}
+                    aria-label={pg ? 'Identity' : `Value of ${c.name || 'new column'}`}
+                    title={
+                      mysql
+                        ? 'Number the rows automatically'
+                        : sqlite
+                          ? 'An INTEGER primary key numbers new rows by itself. AUTOINCREMENT also never uses the number of a deleted row again'
+                          : 'Fill the column from a sequence'
+                    }
                   >
                     <option value="">value</option>
-                    {!mysql && <option value="a">identity</option>}
-                    <option value="d">{mysql ? 'AUTO_INCREMENT' : 'identity (by default)'}</option>
+                    {pg && <option value="a">identity</option>}
+                    <option value="d">{mysql ? 'AUTO_INCREMENT' : sqlite ? 'AUTOINCREMENT' : 'identity (by default)'}</option>
                   </select>
                   {!c.identity && (
                     <input
@@ -662,15 +695,34 @@ function ColumnsEditor(props: {
                   aria-label={`Default of ${c.name}`}
                 />
               )}
-              <input
-                className="designer-input"
-                value={c.comment}
-                placeholder=""
-                onChange={(e) => onPatch(c.key, { comment: e.target.value })}
-                disabled={c.dropped}
-                aria-label={`Comment of ${c.name || 'new column'}`}
-              />
+              {!sqlite && (
+                <input
+                  className="designer-input"
+                  value={c.comment}
+                  placeholder=""
+                  onChange={(e) => onPatch(c.key, { comment: e.target.value })}
+                  disabled={c.dropped}
+                  aria-label={`Comment of ${c.name || 'new column'}`}
+                />
+              )}
               <span className="designer-row-actions">
+                {onMove && (
+                  <>
+                    <button type="button" className="btn icon-only" title="Move up" aria-label={`Move ${c.name || 'new column'} up`} disabled={at === 0} onClick={() => onMove(c.key, -1)}>
+                      <ArrowUp size={12} />
+                    </button>
+                    <button
+                      type="button"
+                      className="btn icon-only"
+                      title="Move down"
+                      aria-label={`Move ${c.name || 'new column'} down`}
+                      disabled={at === draft.columns.length - 1}
+                      onClick={() => onMove(c.key, 1)}
+                    >
+                      <ArrowDown size={12} />
+                    </button>
+                  </>
+                )}
                 {!o ? (
                   <button type="button" className="btn icon-only" title="Remove this new column" aria-label={`Remove ${c.name || 'new column'}`} onClick={() => onRemoveNew(c.key)}>
                     <Trash2 size={12} />
@@ -706,9 +758,13 @@ function ColumnsEditor(props: {
                 <input
                   className="designer-input mono"
                   value={c.using}
-                  placeholder={`the default cast (or e.g. ${JSON.stringify(c.name)}::${c.type.trim() || 'type'})`}
+                  placeholder={
+                    sqlite
+                      ? `what fits is converted (or e.g. CAST(${JSON.stringify(c.name)} AS ${c.type.trim() || 'type'}))`
+                      : `the default cast (or e.g. ${JSON.stringify(c.name)}::${c.type.trim() || 'type'})`
+                  }
                   onChange={(e) => onPatch(c.key, { using: e.target.value })}
-                  aria-label={`USING expression for ${c.name}`}
+                  aria-label={sqlite ? `New values of ${c.name}` : `USING expression for ${c.name}`}
                 />
               </div>
             )}
@@ -764,6 +820,7 @@ function ConstraintsEditor(props: {
 }): JSX.Element {
   const { draft, dialect, connectionId, laterSteps, cascaded, onPatch, onRemoveNew, onAdd, autoName } = props
   const mysql = dialect === 'mysql'
+  const pg = dialect === 'postgresql'
   const hasPk = draft.constraints.some((c) => c.kind === 'p' && !c.dropped)
   return (
     <div className="designer-list">
@@ -772,14 +829,15 @@ function ConstraintsEditor(props: {
         const dropped = c.dropped || (!!c.originalName && cascaded.has(c.key))
         if (c.originalName) {
           return (
-            <div key={c.key} className={'designer-item' + (dropped ? ' dropped' : c.name !== c.originalName ? ' changed' : '')}>
+            <div key={c.key} className={'designer-item' + (dropped ? ' dropped' : pg && c.name !== c.originalName ? ' changed' : '')}>
               <span className={`designer-kind k-${c.kind}`}>{KIND_LABEL[c.kind]}</span>
               <input
                 className="designer-input designer-item-name"
                 value={c.name}
                 onChange={(e) => onPatch(c.key, { name: e.target.value })}
-                disabled={dropped || mysql}
-                title={mysql ? 'MySQL cannot rename a key or check: drop it and add it again' : undefined}
+                disabled={dropped || !pg}
+                placeholder={pg ? undefined : 'no name'}
+                title={pg ? undefined : `${mysql ? 'MySQL' : 'SQLite'} cannot rename a key or check: drop it and add it again`}
                 aria-label={`Name of constraint ${c.originalName}`}
               />
               <code className="designer-def" title={c.definition}>
@@ -886,6 +944,8 @@ function ForeignKeyFields(props: {
   const { c, dialect, schema, connectionId, laterSteps, onPatch } = props
   // InnoDB has no SET DEFAULT
   const actions = Object.entries(FK_ACTIONS).filter(([k]) => dialect !== 'mysql' || k !== 'd')
+  // a SQLite key can't point into another file
+  const sqlite = dialect === 'sqlite'
   const [tables, setTables] = useState<Array<{ schema: string; name: string }>>([])
   const [refCols, setRefCols] = useState<string[] | null>(null)
 
@@ -894,14 +954,14 @@ function ForeignKeyFields(props: {
     const t = setTimeout(() => {
       void window.api.explorer
         .searchTables(connectionId, c.refTable)
-        .then((r) => live && setTables(r.filter((x) => x.kind === 'table' || !x.kind).slice(0, 30)))
+        .then((r) => live && setTables(r.filter((x) => (x.kind === 'table' || !x.kind) && (!sqlite || x.schema === schema)).slice(0, 30)))
         .catch(() => undefined)
     }, 200)
     return () => {
       live = false
       clearTimeout(t)
     }
-  }, [connectionId, c.refTable])
+  }, [connectionId, c.refTable, sqlite, schema])
 
   useEffect(() => {
     if (!c.refTable.trim()) return setRefCols(null)
@@ -909,7 +969,7 @@ function ForeignKeyFields(props: {
     // not on every keystroke: loading a table takes a connection of its own on MySQL
     const t = setTimeout(() => {
       void window.api.design
-        .load(connectionId, { schema: c.refSchema || (dialect === 'mysql' ? schema : 'public'), table: c.refTable })
+        .load(connectionId, { schema: c.refSchema || (dialect === 'postgresql' ? 'public' : schema), table: c.refTable })
         .then((r) => {
           if (!live) return
           if (!r) return setRefCols(null)
@@ -932,14 +992,18 @@ function ForeignKeyFields(props: {
     <>
       <div className="designer-field">
         <span>References</span>
-        <input
-          className="designer-input"
-          value={c.refSchema}
-          onChange={(e) => onPatch({ refSchema: e.target.value, refColumns: [] })}
-          aria-label="Referenced schema"
-          style={{ width: 110 }}
-        />
-        <span>.</span>
+        {!sqlite && (
+          <>
+            <input
+              className="designer-input"
+              value={c.refSchema}
+              onChange={(e) => onPatch({ refSchema: e.target.value, refColumns: [] })}
+              aria-label="Referenced schema"
+              style={{ width: 110 }}
+            />
+            <span>.</span>
+          </>
+        )}
         <input
           className="designer-input"
           list={listId}
@@ -1037,7 +1101,7 @@ function IndexesEditor(props: {
                 aria-label={`Name of index ${i.originalName}`}
               />
               <code className="designer-def" title={i.definition}>
-                {i.definition.replace(/^CREATE (UNIQUE )?INDEX \S+ ON \S+ /, '')}
+                {dialect === 'sqlite' ? i.definition.slice(i.definition.indexOf('(')) : i.definition.replace(/^CREATE (UNIQUE )?INDEX \S+ ON \S+ /, '')}
               </code>
               <span className="designer-row-actions">
                 {i.dropped ? (
@@ -1071,17 +1135,19 @@ function IndexesEditor(props: {
                   <input type="checkbox" checked={i.unique} onChange={(e) => onPatch(i.key, { unique: e.target.checked })} /> Unique
                 </label>
               )}
-              <select
-                value={i.method}
-                onChange={(e) => onPatch(i.key, mysql && e.target.value !== 'btree' ? { method: e.target.value, unique: false } : { method: e.target.value })}
-                aria-label="Index method"
-              >
-                {(mysql ? MYSQL_INDEX_METHODS : INDEX_METHODS).map((m) => (
-                  <option key={m} value={m}>
-                    {m}
-                  </option>
-                ))}
-              </select>
+              {dialect !== 'sqlite' && (
+                <select
+                  value={i.method}
+                  onChange={(e) => onPatch(i.key, mysql && e.target.value !== 'btree' ? { method: e.target.value, unique: false } : { method: e.target.value })}
+                  aria-label="Index method"
+                >
+                  {(mysql ? MYSQL_INDEX_METHODS : INDEX_METHODS).map((m) => (
+                    <option key={m} value={m}>
+                      {m}
+                    </option>
+                  ))}
+                </select>
+              )}
               <span className="spacer" />
               <button type="button" className="btn icon-only" title="Remove" aria-label="Remove new index" onClick={() => onRemoveNew(i.key)}>
                 <Trash2 size={12} />

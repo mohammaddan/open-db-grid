@@ -80,6 +80,7 @@ src/
       metadata.ts             # catalog queries (schemas/tables/views/funcs/seqs/types/…)
       errors.ts               # PG error → QueryErrorInfo (sqlstate/position/detail/hint)
       ssh.ts                  # ssh2 tunnel
+      sqliteDesign.ts         # table designer for SQLite: load, check (planning: shared/design/sqliteDesign.ts)
       postgresExport.ts       # streaming CSV/TSV/JSON export, all engines
       exportFile.ts           # a file that appears only when complete
       postgresImport.ts       # streaming CSV/JSON import via COPY FROM STDIN
@@ -374,6 +375,14 @@ with rows, new indexes can be built `CONCURRENTLY` and new foreign keys checked 
 commit, so writes are blocked only briefly. Inside an open transaction the change joins it.
 Drops and type changes follow Settings → Safety; read-only connections cannot change tables.
 
+On SQLite the designer also reorders columns. Names, simple new columns and unused columns change in
+place; anything else rebuilds the table (a new one is made, the rows copied, the old one replaced), and
+the review says so. A rebuild keeps indexes, triggers, `rowid` values, the `AUTOINCREMENT` counter and comments in the
+definition, and leaves rows of other tables that refer to it alone. Before saving, the app counts the rows and
+checks foreign keys, views and triggers: if the change would break one, nothing is changed. A rebuild copies every row
+(about as much free disk space as the table), cannot run inside an open transaction, and drops the table's `ANALYZE` statistics.
+Views, virtual tables and definitions the app can't read with certainty are not changed.
+
 **Schema diff** (PostgreSQL; for MySQL see §4): right-click a schema → **Compare with…**, or *Compare Schemas…* in the palette.
 Pick a target (the schema to change) and a source (what it should look like), on one connection or
 two, and see every table, view, materialized view, function, sequence and enum type that differs,
@@ -443,11 +452,11 @@ Hints in the toolbar, tooltips and command palette always show the keys in effec
 ## 9. Running the tests
 
 ```bash
-npm run test:unit                    # 362 unit tests (no external deps)
+npm run test:unit                    # 379 unit tests (no external deps)
 
 npm run db:up                        # dockerized PostgreSQL 16 on 127.0.0.1:54329
 npm run db:mysql:up                  # dockerized MySQL 8.4 on 127.0.0.1:33069
-npm run test:integration             # 334 tests: 162 PostgreSQL, 95 MySQL, 77 SQLite
+npm run test:integration             # 367 tests: 162 PostgreSQL, 95 MySQL, 110 SQLite
 npm run db:down
 npm run db:mysql:down
 
@@ -474,7 +483,9 @@ find nothing: whole databases, foreign keys whose columns change type, collation
 objects, a limited account, a failure halfway, a changed target). SQLite, on real temporary files: missing,
 junk and new files, read-only, files locked by another program, stopping (a query, a waiting statement, inside a
 transaction, halfway through a 300k-row update), paging over mixed types and NULLs, tables without `rowid` or primary key, edits, export,
-import (100k typed rows, error lines, triggers that end the transaction, stopping with and without a transaction), query plans.
+import (100k typed rows, error lines, triggers that end the transaction, stopping with and without a transaction), query plans, and the table designer (14 kinds of tables rebuilt
+exactly as they were, child rows, counters, triggers and views kept, refused changes that leave the file as it was, stale
+tables, locks, Stop, open transactions, attached and temporary tables).
 
 Headless sanity check (CI): `xvfb-run -a electron scripts/full-app-check.js --no-sandbox` —
 verifies the real main process boots, the IPC bridge is present, and React mounts.
@@ -509,8 +520,7 @@ lists every action with its current keys.
   (table tabs do). MariaDB is untested.
 - MySQL session state (`SET`, user variables, temporary tables) lasts one statement outside a
   transaction; see §4.
-- **Not yet for SQLite** (hidden for SQLite connections): the table designer, schema diff and Explain
-  Analyze. Encrypted files (SQLCipher), extensions and files over SSH are not supported.
+- **Not yet for SQLite** (hidden for SQLite connections): schema diff and Explain Analyze. Encrypted files (SQLCipher), extensions and files over SSH are not supported.
 - SQL Server awaits a driver implementation (the interface is ready).
 - SSH tunnels support password + key-file auth (no agent forwarding or 2FA prompts yet).
 - Query cancellation is statement-level; `pg_terminate_backend` is not
@@ -528,8 +538,7 @@ lists every action with its current keys.
 - Large unfiltered tables (≥ 200k rows) show an estimated total (≈) from table statistics.
 - Jumping to a very deep page of a huge table is slow (`OFFSET` paging).
 - The table designer covers columns, keys, checks and indexes; partitions, triggers, policies,
-  storage options and column order are not edited there (column order cannot change in
-  PostgreSQL without recreating the table).
+  storage options and, except on SQLite, column order are not edited there.
 - The schema diff matches by name, so a renamed table or column shows as one removed and one added.
   It compares databases of one engine, not MySQL with PostgreSQL. For PostgreSQL it does not compare partitions, row security policies, domains, composite types, aggregates,
   foreign tables, privileges or owners, and needs PostgreSQL 10 or later.
@@ -538,5 +547,5 @@ lists every action with its current keys.
 
 ## 12. Recommended next features
 
-1. **SQLite table designer.**
+1. **SQLite schema diff.**
 2. **macOS and Windows packages** (signed), using the same auto-update pipeline.

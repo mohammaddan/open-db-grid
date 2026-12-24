@@ -10,6 +10,7 @@
 import { quoteIdent, quoteLiteral } from '@shared/sql/filters'
 import type { SqlDialect } from '@shared/sql/dialect'
 import { assessStatements, type SafetyContext, type SafetyVerdict } from '@shared/sql/safety'
+import type { SqliteTableExtras } from './sqliteDesign'
 
 /** pg_constraint.confupdtype / confdeltype codes */
 export type FkAction = 'a' | 'r' | 'c' | 'n' | 'd'
@@ -107,8 +108,10 @@ export interface TableDesign {
   columns: DesignColumn[]
   constraints: DesignConstraint[]
   indexes: DesignIndex[]
-  /** MySQL: the table as SHOW CREATE TABLE prints it, to notice any change by someone else */
+  /** MySQL: the table as SHOW CREATE TABLE prints it; SQLite: with its indexes and triggers. To notice any change by someone else */
   source?: string
+  /** SQLite: what a rebuild has to repeat */
+  sqlite?: SqliteTableExtras
 }
 
 /** a table as loaded from the server */
@@ -175,6 +178,10 @@ export type DesignOp =
   | 'alter-table'
   // MySQL schema diff: a view, routine, trigger or event, or a foreign key change
   | 'object'
+  // SQLite: a new table takes the place of the old one. The first step stands for the whole change
+  | 'rebuild-create'
+  | 'rebuild-copy'
+  | 'rebuild-step'
 
 export interface PlannedStatement {
   sql: string
@@ -185,6 +192,8 @@ export interface PlannedStatement {
   changes?: number
   /** what in a combined statement needs a yes from the user */
   reasons?: string[]
+  /** SQLite: a rebuild that leaves a column out */
+  dropsData?: boolean
   /** MySQL: settings the server stores with a routine, trigger or event, so they have to be in force */
   session?: StatementSession
   /** MySQL: when this fails, puts back what the statement before it dropped */
@@ -207,6 +216,8 @@ export interface DesignPlan {
   warnings: string[]
   /** the draft cannot be applied until these are fixed */
   errors: string[]
+  /** SQLite: the table is made anew, which can't happen inside a transaction */
+  rebuild?: boolean
 }
 
 export function newColumn(key: string): DesignColumn {
@@ -271,6 +282,8 @@ export function suggestName(
 ): string {
   // MySQL's primary key has no name of its own
   if (dialect === 'mysql' && kind === 'p') return ''
+  // constraints rarely have one in SQLite; its indexes need one
+  if (dialect === 'sqlite' && kind !== 'i') return ''
   const cols = columnKeys.map((k) => design.columns.find((c) => c.key === k)?.name).filter(Boolean)
   const suffix = { p: 'pkey', u: 'key', c: 'check', f: 'fkey', i: 'idx' }[kind]
   const parts = kind === 'p' ? [design.name, suffix] : [design.name, ...cols, suffix]
@@ -650,17 +663,25 @@ const DANGEROUS_OPS: Partial<Record<DesignOp, string>> = {
 }
 
 /**
+ * SQLite: the DROP TABLE of a rebuild loses nothing, and the DROP INDEX of a
+ * rename neither. The step that makes the new table is judged for all of them.
+ */
+function judgedAs(s: PlannedStatement): string {
+  if (s.op === 'rebuild-create') return s.dropsData ? 'ALTER TABLE t DROP COLUMN c' : 'ALTER TABLE t ADD c'
+  if (s.op === 'rebuild-copy' || s.op === 'rebuild-step') return 'SELECT 1'
+  if (s.op === 'rename-index') return 'ALTER TABLE t ADD c'
+  return s.sql
+}
+
+/**
  * The designer's safety decision: the editor's, plus a question about changes
  * that read as a harmless ALTER to the statement classifier.
  */
 export function assessDesign(plan: DesignPlan, ctx: SafetyContext): SafetyVerdict {
   const all = [...plan.statements, ...plan.after]
-  const base = assessStatements(
-    all.map((s) => s.sql),
-    ctx
-  )
+  const base = assessStatements(all.map(judgedAs), ctx)
   if (base.action === 'block') return base
-  const flagged = base.action === 'confirm' ? [...base.flagged] : []
+  const flagged = base.action === 'confirm' ? base.flagged.map((f) => ({ ...f, text: all[f.index].sql })) : []
   if (ctx.protection.confirmDangerous || ctx.production) {
     all.forEach((s, index) => {
       const at = flagged.findIndex((f) => f.index === index)

@@ -154,7 +154,9 @@ export const actions: Record<ActionId, { title: string; run: () => void }> = {
       const fallback =
         dialectOf(connectionId) === 'mysql'
           ? useConnectionsStore.getState().connections.find((c) => c.id === connectionId)?.config.database
-          : 'public'
+          : dialectOf(connectionId) === 'sqlite'
+            ? 'main'
+            : 'public'
       const schema = tab?.browseTarget?.schema ?? fallback
       if (!schema) {
         useUiStore.getState().pushToast('info', 'Right-click a database in the explorer → New Table…')

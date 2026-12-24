@@ -714,7 +714,7 @@ describe('query plans', () => {
 describe('what SQLite connections do not offer yet', () => {
   it('says so', async () => {
     const s = await connect()
-    for (const p of [s.explain('SELECT 1', true), s.schemaSnapshot('main'), s.tableDesign('main', 'book')]) {
+    for (const p of [s.explain('SELECT 1', true), s.schemaSnapshot('main')]) {
       expect((await failure(p)).code).toBe('ODG_NOT_SUPPORTED')
     }
   })

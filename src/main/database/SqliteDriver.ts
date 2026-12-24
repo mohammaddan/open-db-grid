@@ -19,6 +19,7 @@ import type { DriverSession } from './DatabaseDriver'
 import { DatabaseError } from './errors'
 import { exportStopped, streamExport, type ExportHooks } from './postgresExport'
 import { mapResultKind } from './postgresHelpers'
+import { brokenObjects, keyProblems, loadSqliteTableDesign } from './sqliteDesign'
 import { SqliteRowError, importIntoSqlite } from './sqliteImport'
 import type { CopyFileInput } from './postgresImport'
 import { SqliteError, SqliteProcess, SqliteStopped, type SqliteConn } from './SqliteProcess'
@@ -61,6 +62,7 @@ import type {
   TableSearchResult,
   TableStructureInfo
 } from '@shared/models/explorer'
+import { designFingerprint, type ApplyDesignRequest, type ApplyDesignResult, type LoadedTableDesign } from '@shared/design/tableDesign'
 import { sqlitePlanLines } from '@shared/plan/sqlitePlan'
 import { ImportParseError } from '@shared/import/parse'
 import type { ImportResult } from '@shared/models/importData'
@@ -166,6 +168,8 @@ export class SqliteDriverSession implements DriverSession {
   /** processes of running exports and imports: they end with the connection */
   private readonly helpers = new Set<SqliteProcess>()
   private readonly imports = new Map<string, ImportJob>()
+  /** the designer's running changes stop the way imports do */
+  private readonly designs = new Map<string, ImportJob>()
   private disposed = false
   private readonly results = new Map<string, ResultSession>()
   private readonly counts = new Map<string, Promise<number | undefined>>()
@@ -1343,16 +1347,198 @@ export class SqliteDriverSession implements DriverSession {
   }
 
   // -------------------------------------------------------------------------
+  // Table designer
+  // -------------------------------------------------------------------------
+
+  tableDesign(schema: string, table: string): Promise<LoadedTableDesign | null> {
+    return this.read((c) => loadSqliteTableDesign(c, schema, table))
+  }
+
+  /**
+   * Runs exactly the reviewed statements, all or nothing: in a transaction of
+   * their own, or behind a savepoint in the user's. Before anything is saved,
+   * the rows are counted and foreign keys, views and triggers are compared
+   * with what they were like before.
+   */
+  async applyTableDesign(req: ApplyDesignRequest): Promise<ApplyDesignResult> {
+    if (this.readOnly) throw READ_ONLY('This connection is read-only — changing tables is not allowed.')
+    const startedAt = Date.now()
+    this.checkLostTxn()
+    await this.recovering
+    if (this.disposed) throw new DatabaseError({ message: 'The connection is closed.' })
+    const lockMs = Math.min(600_000, Math.max(1000, Math.round(Number(req.lockTimeoutMs) || 0)))
+    const own = this.onSession ? null : new SqliteProcess(this.file, false, lockMs)
+    const job: ImportJob = { cancelled: false, finishing: false, own }
+    this.designs.set(req.applyId, job)
+    if (own) this.helpers.add(own)
+    const ops = new Set(req.statements.map((s) => s.op))
+    const rebuild = ops.has('rebuild-create')
+    const cancelled = (): DatabaseError => new DatabaseError({ message: 'Cancelled. The table was not changed.', code: 'ODG_DESIGN_CANCELLED' })
+    const check = (): void => {
+      if (job.cancelled) throw cancelled()
+    }
+
+    const work = async (c: SqliteConn): Promise<ApplyDesignResult> => {
+      check()
+      const inUserTxn = c.inTxn
+      if (rebuild && inUserTxn) {
+        throw new DatabaseError({
+          message: 'A transaction is open on this connection. SQLite has to rebuild the table for this change, which it cannot do inside one: commit or roll back first.'
+        })
+      }
+      const pragma = async (name: string): Promise<string> => String((await c.query(`PRAGMA ${name}`)).rows[0]?.[0] ?? '')
+      const before = { foreign_keys: await pragma('foreign_keys'), legacy_alter_table: await pragma('legacy_alter_table'), busy_timeout: await pragma('busy_timeout') }
+      // SQLite's name for the new table means nothing to the user
+      let tempName = ''
+      const readable = (err: unknown): unknown => {
+        if (!(err instanceof SqliteError)) return err
+        const info = toSqliteError(err, this.busyWith())
+        if (tempName && req.table) info.message = info.message.split(tempName).join(req.table)
+        return new DatabaseError(info)
+      }
+      try {
+        if (own) await c.query(`PRAGMA cache_size = ${IMPORT_CACHE}`)
+        else await c.query(`PRAGMA busy_timeout = ${lockMs}`)
+        await c.query('PRAGMA legacy_alter_table = OFF')
+        if (rebuild) {
+          if ((await pragma(`${quoteIdentIn('sqlite', req.schema)}.journal_mode`)) === 'off') {
+            throw new DatabaseError({ message: 'journal_mode is OFF: a change that fails could not be undone, so the table is not rebuilt. Set another journal_mode first.' })
+          }
+          await c.query('PRAGMA foreign_keys = OFF')
+          // still on, dropping the old table would delete the rows that refer to it
+          if ((await pragma('foreign_keys')) !== '0') throw new DatabaseError({ message: 'Foreign keys could not be switched off, so the table was not rebuilt.' })
+        }
+        await c.query(inUserTxn ? 'SAVEPOINT odg_design' : 'BEGIN IMMEDIATE')
+        try {
+          if (req.table) {
+            const now = await loadSqliteTableDesign(c, req.schema, req.table)
+            if (!now || designFingerprint(now.design) !== req.fingerprint) {
+              throw new DatabaseError({
+                message: now
+                  ? `${req.table} was changed since the designer opened it. Reload the designer to see its current state.`
+                  : `${req.table} no longer exists. Reload the designer.`,
+                code: 'ODG_DESIGN_STALE'
+              })
+            }
+            if (!now.editable) throw new DatabaseError({ message: now.reason ?? 'This table cannot be edited here.' })
+            tempName = now.design.sqlite?.tempName ?? ''
+          }
+          const table = req.table ?? ''
+          const watchKeys = !!table && (rebuild || ops.has('drop-index') || ops.has('add-column'))
+          const watchObjects = !!table && (rebuild || ops.has('drop-column'))
+          const keys = watchKeys ? await keyProblems(c, req.schema, table) : null
+          const objects = watchObjects ? await brokenObjects(c, req.schema) : null
+          const tables = async (): Promise<string[]> =>
+            (await c.query(`SELECT name FROM ${quoteIdentIn('sqlite', req.schema)}.sqlite_schema WHERE type = 'table'`)).rows.map((r) => String(r[0]))
+          const known = ops.has('create-table') ? new Set(await tables()) : null
+          const verify = async (): Promise<void> => {
+            check()
+            for (const name of known ? (await tables()).filter((t) => !known.has(t)) : []) {
+              const why = (await keyProblems(c, req.schema, name)).invalid.get(name)
+              if (why) throw new DatabaseError({ message: `A foreign key of the new table can't work: ${why}. The columns it refers to must be a primary key or unique. Nothing was created.` })
+            }
+            if (objects) {
+              for (const [what, why] of await brokenObjects(c, req.schema)) {
+                if (objects.get(what) !== why) throw new DatabaseError({ message: `This would break ${what}: ${why}. The table was not changed. Change or drop it first.` })
+              }
+            }
+            check()
+            if (!keys) return
+            const now = await keyProblems(c, req.schema, table)
+            for (const [child, why] of now.invalid) {
+              if (!keys.invalid.has(child)) throw new DatabaseError({ message: `This would break a foreign key of ${child}: ${why}. The table was not changed.` })
+            }
+            for (const [link, n] of now.orphans) {
+              const old = keys.orphans.get(link) ?? 0
+              if (n <= old) continue
+              const [child, parent] = link.split(' → ')
+              throw new DatabaseError({ message: `${n - old} row${n - old === 1 ? '' : 's'} of ${child} would refer to a row ${parent} doesn't have. The table was not changed.` })
+            }
+          }
+
+          let verified = false
+          for (const [index, st] of req.statements.entries()) {
+            check()
+            // under its old name everything can still be compared
+            if (st.op === 'rename-table' && !verified) {
+              await verify()
+              verified = true
+            }
+            try {
+              const r = await c.query(st.sql)
+              if (st.op === 'rebuild-copy') {
+                const n = Number((await c.query(`SELECT count(*) FROM ${qualifiedName('sqlite', req.schema, table)}`)).rows[0][0])
+                if (r.changes !== n) throw new DatabaseError({ message: `Only ${r.changes} of ${n} rows could be copied. The table was not changed.` })
+              }
+            } catch (err) {
+              const e = readable(err)
+              throw e instanceof DatabaseError ? new DatabaseError({ ...e.info, statementIndex: index }) : e
+            }
+          }
+          if (!verified) await verify()
+          check()
+          job.finishing = true
+          await c.query(inUserTxn ? 'RELEASE odg_design' : 'COMMIT')
+        } catch (err) {
+          job.finishing = false
+          if (err instanceof SqliteStopped) throw err
+          const stillOpen = c.inTxn
+          const e = readable(err)
+          if (stillOpen && inUserTxn) {
+            await c.query('ROLLBACK TO odg_design')
+            await c.query('RELEASE odg_design')
+          } else if (stillOpen) await c.query('ROLLBACK')
+          else if (inUserTxn && e instanceof DatabaseError) {
+            throw new DatabaseError({
+              ...e.info,
+              message: `${e.info.message}\nSQLite rolled back the whole transaction: the earlier statements in it were undone.`,
+              code: 'ODG_TXN_LOST'
+            })
+          }
+          throw e
+        }
+        return { durationMs: Date.now() - startedAt, inTransaction: inUserTxn, afterDone: 0 }
+      } catch (err) {
+        throw readable(err)
+      } finally {
+        // the user's own session goes on with the settings it had
+        if (!own) for (const [name, value] of Object.entries(before)) await c.query(`PRAGMA ${name} = ${Number(value) || 0}`).catch(() => undefined)
+      }
+    }
+
+    try {
+      const key = designKey(req.applyId)
+      return own ? await own.run(work, { key }) : await this.write(work, { key })
+    } catch (err) {
+      if (err instanceof SqliteStopped && own && !this.disposed) {
+        // it ended while writing: the session, which may write, puts the file right before others read it
+        this.recovering = this.session.run((c) => c.query('SELECT count(*) FROM sqlite_schema'), { first: true }).catch(() => undefined)
+      }
+      const lostTxn = err instanceof SqliteStopped ? err.hadTxn && !own : err instanceof DatabaseError && LOST_TXN.has(err.info.code ?? '')
+      if (job.cancelled && !lostTxn) throw cancelled()
+      throw this.toError(err)
+    } finally {
+      this.designs.delete(req.applyId)
+      this.forget()
+      if (own) this.helpers.delete(own)
+      await own?.close()
+    }
+  }
+
+  async cancelTableDesign(applyId: string): Promise<void> {
+    const job = this.designs.get(applyId)
+    if (!job || job.cancelled || job.finishing) return
+    job.cancelled = true
+    const key = designKey(applyId)
+    // the user's session is never ended for this: it stops before the next statement
+    if (job.own) job.own.stop(key)
+    else this.session.remove(key)
+  }
+
+  // -------------------------------------------------------------------------
   // Not for SQLite yet (the UI hides these)
   // -------------------------------------------------------------------------
 
-  async tableDesign(): Promise<never> {
-    throw NOT_AVAILABLE('The table designer')
-  }
-  async applyTableDesign(): Promise<never> {
-    throw NOT_AVAILABLE('The table designer')
-  }
-  async cancelTableDesign(): Promise<void> {}
   async schemaSnapshot(): Promise<never> {
     throw NOT_AVAILABLE('Schema diff')
   }
@@ -1372,6 +1558,7 @@ export class SqliteDriverSession implements DriverSession {
 // ---------------------------------------------------------------------------
 
 const importKey = (id: string): string => `import:${id}`
+const designKey = (id: string): string => `design:${id}`
 
 /** the file a connection names; ~ is the home folder */
 export function sqlitePath(raw: string): string {

@@ -5633,6 +5633,11 @@ button.status-item.update-notice:hover {
   color: var(--fg-dim);
   padding: 0 6px 2px;
 }
+/* no comments in SQLite, but columns can be moved */
+.designer-sqlite .designer-col-head,
+.designer-sqlite .designer-col-main {
+  grid-template-columns: minmax(130px, 1.2fr) minmax(130px, 1.1fr) 56px minmax(150px, 1.6fr) 84px;
+}
 .designer-col-head span:nth-child(3) {
   text-align: center;
 }
