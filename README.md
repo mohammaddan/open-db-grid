@@ -145,7 +145,10 @@ every database the user can see is listed). Tested against MySQL 8.4; MariaDB is
 
 - **Connect:** host, port, user, password, SSL mode (`prefer` falls back to plain TCP when the
   server has no TLS; `verify-*` checks the certificate), SSH tunnel. Test Connection shows the
-  server version. `LOAD DATA LOCAL` is turned off, so a server can never read your files.
+  server version. `LOAD DATA LOCAL` is turned off, so a server can never read your files. Without
+  TLS, MySQL 8's default login may ask the client to accept the server's key; the app does so only
+  when the database host is this machine (or the far end of the SSH tunnel), because over a network
+  someone in between could use it to read the password. Elsewhere, use SSL mode `require`.
 - **Explorer:** databases → tables, views, functions, procedures; columns, indexes, foreign keys,
   constraints and triggers; table search; the structure view shows the server's own
   `SHOW CREATE TABLE`.
@@ -190,6 +193,17 @@ every database the user can see is listed). Tested against MySQL 8.4; MariaDB is
   which the tree format can't show, comes from the classic `EXPLAIN` with row estimates only.
   `EXPLAIN ANALYZE …` typed in the editor shows as a plan too, and tree plans pasted from the
   `mysql` client open with **Open Query Plan from Clipboard**.
+- **Table designer** (MySQL 8.0.16+): the same dialog as for PostgreSQL, with MySQL's types,
+  `AUTO_INCREMENT`, `ON UPDATE` (typed after the default), unique keys, FULLTEXT and SPATIAL
+  indexes and index lengths. MySQL can't roll back a table change, but one `ALTER TABLE` is all or
+  nothing, so every change goes into one. A second FULLTEXT index, or a foreign key added again
+  under the name just dropped, needs a statement of its own: the review says so, and if a later
+  statement fails the error says what stays. A changed column is written back with its whole
+  definition from `SHOW CREATE TABLE`, so character set, `INVISIBLE`, SRID and the rest are kept.
+  Changes run in strict mode, so a value that doesn't fit a new type stops the change instead of
+  being cut; decimals can still be rounded. It is refused while a transaction is open, which the
+  change would otherwise commit. Engine and collation are shown, not edited; MySQL can't rename
+  checks and foreign keys.
 
 ## 5. How read-only mode works (three layers)
 
@@ -346,11 +360,11 @@ Hints in the toolbar, tooltips and command palette always show the keys in effec
 ## 9. Running the tests
 
 ```bash
-npm run test:unit                    # 284 unit tests (no external deps)
+npm run test:unit                    # 307 unit tests (no external deps)
 
 npm run db:up                        # dockerized PostgreSQL 16 on 127.0.0.1:54329
 npm run db:mysql:up                  # dockerized MySQL 8.4 on 127.0.0.1:33069
-npm run test:integration             # 197 tests: 148 PostgreSQL, 49 MySQL
+npm run test:integration             # 213 tests: 148 PostgreSQL, 65 MySQL
 npm run db:down
 npm run db:mysql:down
 
@@ -368,7 +382,9 @@ paging forward and back, `KILL QUERY` (also on `SLEEP`), pooled-connection reuse
 read-only enforcement by the server, transactions, implicit commits (failed DDL too), deadlocks, keyset
 paging and sort, filters (a `?` in values and names), edits with `AUTO_INCREMENT` read-back, export,
 import (100k typed rows, error lines with and without a row from MySQL, foreign keys, JSON, strict
-mode on lenient sessions, cancel inside a transaction), and query plans (tree, ANALYZE, classic fallback, rollback of ANALYZE).
+mode on lenient sessions, cancel inside a transaction), query plans (tree, ANALYZE, classic fallback, rollback of ANALYZE), and the table designer (a
+comment-only change on every kind of column leaves the rest of the table's DDL identical, combined changes, failure
+without strict mode, partial failure, stale tables, open transactions, lock timeout, cancel).
 
 Headless sanity check (CI): `xvfb-run -a electron scripts/full-app-check.js --no-sandbox` —
 verifies the real main process boots, the IPC bridge is present, and React mounts.
@@ -399,8 +415,8 @@ lists every action with its current keys.
 
 ## 11. Known limitations
 
-- **Not yet for MySQL** (hidden for MySQL connections): the table designer, schema diff and
-  "One transaction" script runs. Query results don't link foreign-key cells to their tables
+- **Not yet for MySQL** (hidden for MySQL connections): schema diff and "One transaction"
+  script runs. Query results don't link foreign-key cells to their tables
   (table tabs do). MariaDB is untested.
 - MySQL session state (`SET`, user variables, temporary tables) lasts one statement outside a
   transaction; see §4.
@@ -431,6 +447,6 @@ lists every action with its current keys.
 
 ## 12. Recommended next features
 
-1. **MySQL phase 2b** (table designer, schema diff) and **SQLite** for local files — the registry
+1. **MySQL schema diff** and **SQLite** for local files — the registry
    and shared SQL utilities already take a dialect.
 2. **macOS and Windows packages** (signed), using the same auto-update pipeline.

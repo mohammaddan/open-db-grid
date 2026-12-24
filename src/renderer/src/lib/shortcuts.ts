@@ -2,7 +2,7 @@
 // palette) and the key listener. Which keys run what comes from Settings
 // (defaults plus the user's changes), see @shared/keys/shortcuts.
 
-import { formatDialectOf, unsupportedReason } from '@renderer/lib/engine'
+import { dialectOf, formatDialectOf, unsupportedReason } from '@renderer/lib/engine'
 import { useEditorStore, editorHandles, runsAsOneTransaction } from '@renderer/state/editor'
 import { useUiStore } from '@renderer/state/ui'
 import { useExplorerStore } from '@renderer/state/explorer'
@@ -150,7 +150,17 @@ export const actions: Record<ActionId, { title: string; run: () => void }> = {
         useUiStore.getState().pushToast('info', 'Open a connection first.')
         return
       }
-      useUiStore.getState().openDesigner({ connectionId, schema: tab?.browseTarget?.schema ?? 'public' })
+      // MySQL has no "public": the connection's own database, if it names one
+      const fallback =
+        dialectOf(connectionId) === 'mysql'
+          ? useConnectionsStore.getState().connections.find((c) => c.id === connectionId)?.config.database
+          : 'public'
+      const schema = tab?.browseTarget?.schema ?? fallback
+      if (!schema) {
+        useUiStore.getState().pushToast('info', 'Right-click a database in the explorer → New Table…')
+        return
+      }
+      useUiStore.getState().openDesigner({ connectionId, schema })
     }
   },
   compareSchemas: {

@@ -24,6 +24,9 @@ import type { FieldPacket, Pool, PoolConnection, PoolOptions, ResultSetHeader } 
 import type { DriverSession } from './DatabaseDriver'
 import type { createSshTunnel } from './ssh'
 import { DatabaseError, cleanErrorMessage } from './errors'
+import { loadMysqlTableDesign, prepareDesignSession } from './mysqlDesign'
+import { designFingerprint } from '@shared/design/tableDesign'
+import type { ApplyDesignRequest, ApplyDesignResult, LoadedTableDesign } from '@shared/design/tableDesign'
 import { ImportCancelled, insertFileIntoTable } from './mysqlImport'
 import type { CopyFileInput } from './postgresImport'
 import { ImportParseError } from '@shared/import/parse'
@@ -125,6 +128,14 @@ const IMPLICIT_COMMIT_KEYWORDS = new Set([
 
 const IMPLICIT_COMMIT =
   'MySQL committed the open transaction: this statement commits implicitly. A new statement runs outside any transaction.'
+
+interface DesignJob {
+  threadId: number
+  /** a statement is on the server: cancelling has to kill it */
+  running: boolean
+  cancelled: boolean
+  killing?: Promise<void>
+}
 
 /** Stop pressed: SLEEP and BENCHMARK end normally on KILL QUERY, so say it here */
 interface ImportJob {
@@ -320,6 +331,7 @@ export class MysqlDriverSession implements DriverSession {
   /** the database each pooled connection was last set to */
   private connDb = new WeakMap<PoolConnection, string | null>()
   private imports = new Map<string, ImportJob>()
+  private designs = new Map<string, DesignJob>()
 
   constructor(
     private readonly conn: DbConnection,
@@ -1618,13 +1630,133 @@ export class MysqlDriverSession implements DriverSession {
       await job.killing
     }
   }
-  async tableDesign(): Promise<never> {
-    throw NOT_AVAILABLE('The table designer')
+  // -------------------------------------------------------------------------
+  // Table designer
+  // -------------------------------------------------------------------------
+
+  /**
+   * A connection of its own, closed afterwards: the designer sets the SQL mode
+   * and the lock timeout, and neither may leak into the user's session.
+   */
+  private async withDesignConnection<T>(fn: (c: PoolConnection, q: MyQuery) => Promise<T>): Promise<T> {
+    if (this.disposed) throw new DatabaseError({ message: 'The connection is closed.' })
+    const c = mysql.createConnection({
+      ...this.options,
+      connectionLimit: undefined,
+      maxIdle: undefined,
+      idleTimeout: undefined
+    } as never) as unknown as PoolConnection
+    // a lost connection also fails the statement that was running
+    c.on('error', () => undefined)
+    try {
+      const q: MyQuery = { rows: async <T,>(sql: string, params?: unknown[]) => ((await run(c, sql, params)).rows ?? []) as T[] }
+      await prepareDesignSession(q)
+      await q.rows('SET SESSION information_schema_stats_expiry = 0').catch(() => undefined)
+      return await fn(c, q)
+    } finally {
+      c.destroy()
+    }
   }
-  async applyTableDesign(): Promise<never> {
-    throw NOT_AVAILABLE('The table designer')
+
+  async tableDesign(schema: string, table: string): Promise<LoadedTableDesign | null> {
+    try {
+      return await this.withDesignConnection((_c, q) => loadMysqlTableDesign(q, schema, table))
+    } catch (err) {
+      throw toDesignError(err)
+    }
   }
-  async cancelTableDesign(): Promise<void> {}
+
+  /**
+   * Runs exactly the statements the user reviewed. One ALTER TABLE is all or
+   * nothing, but MySQL commits each statement by itself: when a later one fails
+   * the error says what stays.
+   */
+  async applyTableDesign(req: ApplyDesignRequest): Promise<ApplyDesignResult> {
+    if (this.readOnly) {
+      throw new DatabaseError({ message: 'This connection is read-only — changing tables is not allowed.', sqlState: '25006' })
+    }
+    // it could wait on the locks of the user's own transaction, which it can't join
+    if (this.txnLease || this.beginning) {
+      throw new DatabaseError({
+        message: 'A transaction is open on this connection. MySQL cannot change a table inside one: commit or roll back first.'
+      })
+    }
+    const startedAt = Date.now()
+    const job: DesignJob = { threadId: 0, running: false, cancelled: false }
+    this.designs.set(req.applyId, job)
+    const lockSeconds = Math.min(31_536_000, Math.max(1, Math.round((Number(req.lockTimeoutMs) || 0) / 1000)))
+    const statements = [...req.statements, ...req.after]
+    let done = 0
+    const step = async (): Promise<void> => {
+      await job.killing
+      if (job.cancelled) throw new DatabaseError({ message: 'Cancelled.', code: 'ODG_DESIGN_CANCELLED' })
+    }
+    try {
+      await this.withDesignConnection(async (c, q) => {
+        await step()
+        job.threadId = c.threadId ?? 0
+        await q.rows(`SET SESSION lock_wait_timeout = ${lockSeconds}`)
+        if (req.table) {
+          const now = await loadMysqlTableDesign(q, req.schema, req.table)
+          if (!now || designFingerprint(now.design) !== req.fingerprint) {
+            throw new DatabaseError({
+              message: now
+                ? `${req.schema}.${req.table} was changed since the designer opened it. Reload the designer to see its current state.`
+                : `${req.schema}.${req.table} no longer exists. Reload the designer.`,
+              code: 'ODG_DESIGN_STALE'
+            })
+          }
+          if (!now.editable) throw new DatabaseError({ message: now.reason ?? 'This table cannot be edited here.' })
+        }
+        for (const st of statements) {
+          await step()
+          job.running = true
+          try {
+            await run(c, st.sql)
+            done++
+          } catch (err) {
+            const info = job.cancelled ? { message: 'Cancelled.', code: 'ODG_DESIGN_CANCELLED' } : toDesignError(err, st.sql, lockSeconds).info
+            throw new DatabaseError({ ...info, statementIndex: done })
+          } finally {
+            job.running = false
+          }
+        }
+      })
+      return { durationMs: Date.now() - startedAt, inTransaction: false, afterDone: req.after.length }
+    } catch (err) {
+      const info = toDesignError(err).info
+      if (done > 0) {
+        const kept = done === 1 ? 'The first statement was' : `The first ${done} statements were`
+        throw new DatabaseError({
+          ...info,
+          message: `${kept} applied and cannot be undone; the rest was not. ${info.message}`,
+          detail: statements[done]?.sql,
+          code: 'ODG_DESIGN_PARTIAL',
+          statementIndex: undefined
+        })
+      }
+      if (info.code === 'ODG_DESIGN_CANCELLED')
+        throw new DatabaseError({ message: 'Cancelled. The table was not changed.', code: 'ODG_DESIGN_CANCELLED' })
+      throw new DatabaseError(info)
+    } finally {
+      this.designs.delete(req.applyId)
+      // whatever happened, the table may look different now
+      this.metadataCache.clear()
+      this.browseCounts.clear()
+      this.tableKeys.clear()
+    }
+  }
+
+  async cancelTableDesign(applyId: string): Promise<void> {
+    const job = this.designs.get(applyId)
+    if (!job || job.cancelled) return
+    job.cancelled = true
+    if (job.running && job.threadId) {
+      job.killing = this.kill(job.threadId).catch(() => undefined)
+      await job.killing
+    }
+  }
+
   async schemaSnapshot(): Promise<never> {
     throw NOT_AVAILABLE('Schema diff')
   }
@@ -1692,6 +1824,26 @@ export class MysqlDriverSession implements DriverSession {
 // ---------------------------------------------------------------------------
 // Helpers
 // ---------------------------------------------------------------------------
+
+/** an error of the designer, with what a lock timeout or a lost connection means here */
+function toDesignError(err: unknown, sql?: string, lockSeconds?: number): DatabaseError {
+  if (err instanceof DatabaseError) return err
+  const info = toMysqlError(err, sql)
+  if (info.code === '1205') {
+    return new DatabaseError({
+      ...info,
+      message: `The table is busy: another session is using it, so nothing was changed${lockSeconds ? ` after waiting ${lockSeconds} s` : ''}. Try again when it is free. A query tab whose result is not fully loaded also holds the table.`,
+      detail: info.message
+    })
+  }
+  if (sql && (info.code === 'PROTOCOL_CONNECTION_LOST' || info.code === 'ECONNRESET')) {
+    return new DatabaseError({
+      ...info,
+      message: `The connection was lost while the change ran, so it may or may not have finished. Reload the designer to see the table. (${info.message})`
+    })
+  }
+  return new DatabaseError(info)
+}
 
 /**
  * The database runs on the machine that connects to it (this one, or the far

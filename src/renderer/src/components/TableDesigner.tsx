@@ -1,6 +1,7 @@
 // Table designer: edit a table's columns, keys and indexes (or create a new
-// table), review the SQL, then apply it in one transaction. The SQL comes from
-// @shared/design/tableDesign; main runs exactly the reviewed statements.
+// table), review the SQL, then apply it: in one transaction on PostgreSQL, as one
+// ALTER TABLE on MySQL. The SQL comes from @shared/design; main runs exactly the
+// reviewed statements.
 
 import { useEffect, useMemo, useRef, useState } from 'react'
 import { AlertTriangle, CheckCircle2, Code2, Loader2, Plus, RotateCcw, Trash2, Undo2, X } from 'lucide-react'
@@ -9,6 +10,9 @@ import { useConnectionsStore } from '@renderer/state/connections'
 import { useEditorStore, pendingChangeCount } from '@renderer/state/editor'
 import { useExplorerStore } from '@renderer/state/explorer'
 import { useSettingsStore } from '@renderer/state/settings'
+import { useEngine } from '@renderer/lib/engine'
+import { mysqlPlanAsScript, normalizeType, planMysqlDesign, withMysqlCascades } from '@shared/design/mysqlDesign'
+import type { SqlDialect } from '@shared/sql/dialect'
 import {
   FK_ACTIONS,
   INDEX_METHODS,
@@ -35,6 +39,14 @@ const COMMON_TYPES = [
   'text', 'varchar(255)', 'char(1)', 'boolean', 'date', 'timestamp', 'timestamptz', 'time', 'interval',
   'uuid', 'json', 'jsonb', 'bytea', 'inet', 'serial', 'bigserial', 'text[]', 'integer[]'
 ]
+const MYSQL_TYPES = [
+  'int', 'int unsigned', 'bigint', 'bigint unsigned', 'smallint', 'tinyint', 'tinyint(1)', 'decimal(12,2)', 'float', 'double',
+  'varchar(255)', 'char(1)', 'text', 'mediumtext', 'longtext', 'json', "enum('a','b')", "set('a','b')",
+  'date', 'datetime', 'datetime(6)', 'timestamp', 'time', 'year', 'binary(16)', 'varbinary(255)', 'blob', 'longblob', 'bit(1)', 'point'
+]
+/** types an index can cover by their first characters or bytes */
+const PREFIXABLE = /^(char|varchar|binary|varbinary|(tiny|medium|long)?(text|blob))\b/i
+const MYSQL_INDEX_METHODS = ['btree', 'fulltext', 'spatial']
 const KIND_LABEL: Record<DesignConstraint['kind'], string> = {
   p: 'Primary key',
   u: 'Unique',
@@ -60,6 +72,8 @@ export function TableDesigner(): JSX.Element | null {
 function DesignerBody(props: { connectionId: string; schema: string; table?: string; onClose: () => void }): JSX.Element {
   const { connectionId, schema, onClose } = props
   const conn = useConnectionsStore((s) => s.connections.find((c) => c.id === connectionId))
+  const dialect: SqlDialect = useEngine(connectionId)
+  const mysql = dialect === 'mysql'
   const openReadOnly = useConnectionsStore((s) => s.openInfo[connectionId]?.readOnly ?? false)
   const inTxn = useEditorStore((s) => s.txnState[connectionId] === 'open')
   const readOnly = openReadOnly || conn?.accessMode === 'read-only'
@@ -110,11 +124,19 @@ function DesignerBody(props: { connectionId: string; schema: string; table?: str
   }, [draft, original])
   const isNew = !original
   // CONCURRENTLY and NOT VALID foreign keys: after a commit, never on partitioned tables
-  const laterSteps = !isNew && !inTxn && loaded?.relkind !== 'partitioned'
+  const laterSteps = !mysql && !isNew && !inTxn && loaded?.relkind !== 'partitioned'
   const editable = isNew || !!loaded?.editable
-  const plan = useMemo(() => planDesign(original, draft), [original, draft])
-  const cascaded = useMemo(() => new Set(withCascadedDrops(draft).cascaded), [draft])
+  const plan = useMemo(() => (mysql ? planMysqlDesign : planDesign)(original, draft), [mysql, original, draft])
+  // keys of constraints and indexes that go away with a dropped column
+  const cascaded = useMemo(() => {
+    const { design } = mysql ? withMysqlCascades(draft) : withCascadedDrops(draft)
+    return new Set([...design.constraints, ...design.indexes].filter((x) => x.dropped).map((x) => x.key))
+  }, [mysql, draft])
+  // MySQL commits an open transaction before any table change: never do that to the user's work
+  const txnBlocks = mysql && inTxn
   const total = plan.statements.length + plan.after.length
+  // MySQL puts many changes into one statement
+  const changes = [...plan.statements, ...plan.after].reduce((n, s) => n + (s.changes ?? 1), 0)
   useEffect(() => {
     useUiStore.getState().setDesignDirty(total > 0)
     return () => useUiStore.getState().setDesignDirty(false)
@@ -141,20 +163,20 @@ function DesignerBody(props: { connectionId: string; schema: string; table?: str
     })
 
   const addColumn = (): void => {
-    const c = { ...newColumn(nextKey()), name: '' }
-    if (isNew && draft.columns.length === 0) Object.assign(c, { name: 'id', type: 'bigint', identity: 'a', nullable: false })
+    const c = { ...newColumn(nextKey()), name: '', ...(mysql ? { type: 'varchar(255)' } : {}) }
+    if (isNew && draft.columns.length === 0) Object.assign(c, { name: 'id', type: 'bigint', identity: mysql ? 'd' : 'a', nullable: false })
     setDraft((d) => {
       const next = { ...d, columns: [...d.columns, c] }
       // the first column of a new table becomes its primary key
       if (isNew && d.columns.length === 0 && !d.constraints.some((x) => x.kind === 'p'))
-        next.constraints = [...d.constraints, { ...newConstraint(nextKey(), 'p'), columns: [c.key], name: suggestName(next, 'p', [c.key]) }]
+        next.constraints = [...d.constraints, { ...newConstraint(nextKey(), 'p'), columns: [c.key], name: suggestName(next, 'p', [c.key], dialect) }]
       return next
     })
     setTimeout(() => document.querySelector<HTMLInputElement>('.designer-col-row:last-child .designer-col-name')?.focus(), 0)
   }
   const addConstraint = (kind: DesignConstraint['kind']): void => {
     const c = newConstraint(nextKey(), kind)
-    if (kind === 'p') c.name = suggestName(draft, 'p', [])
+    if (kind === 'p') c.name = suggestName(draft, 'p', [], dialect)
     if (kind === 'f') {
       c.refSchema = schema
       c.notValid = laterSteps && draft.estimatedRows !== 0
@@ -180,7 +202,7 @@ function DesignerBody(props: { connectionId: string; schema: string; table?: str
 
   // a new key's name follows its columns until the user types one
   const autoName = (kind: 'u' | 'c' | 'f' | 'i', current: string, before: string[], after: string[]): string =>
-    !current || current === suggestName(draft, kind, before) ? suggestName(draft, kind, after) : current
+    !current || current === suggestName(draft, kind, before, dialect) ? suggestName(draft, kind, after, dialect) : current
 
   // title of a table tab with unsaved grid edits on this table (a string: selectors must return stable values)
   const busyTab = useEditorStore(
@@ -196,13 +218,13 @@ function DesignerBody(props: { connectionId: string; schema: string; table?: str
   )
 
   const apply = (): void => {
-    if (!editable || plan.errors.length || total === 0) return
+    if (!editable || txnBlocks || plan.errors.length || total === 0) return
     if (busyTab) {
       setApplyError({ message: `Save or discard the unsaved grid changes in "${busyTab}" first.` })
       return
     }
     const settings = useSettingsStore.getState().settings
-    const verdict = assessDesign(plan, { readOnly, production: !!conn?.production, protection: settings.protection })
+    const verdict = assessDesign(plan, { dialect, readOnly, production: !!conn?.production, protection: settings.protection })
     if (verdict.action === 'block') {
       setApplyError({ message: verdict.reason })
       return
@@ -211,8 +233,8 @@ function DesignerBody(props: { connectionId: string; schema: string; table?: str
     if (verdict.action === 'confirm' || inTxn) {
       const flagged = verdict.action === 'confirm' ? verdict.flagged : []
       useUiStore.getState().requestConfirm({
-        title: conn?.production ? `Change ${draft.name} on production — ${conn.name}?` : `Apply ${total} change${total === 1 ? '' : 's'} to ${draft.name}?`,
-        message: (flagged.length ? 'Some of these changes cannot be undone.' : 'Review the change before it runs.') + txnNote,
+        title: conn?.production ? `Change ${draft.name} on production — ${conn.name}?` : `Apply ${changes} change${changes === 1 ? '' : 's'} to ${draft.name}?`,
+        message: (flagged.length ? (mysql ? 'MySQL cannot undo table changes.' : 'Some of these changes cannot be undone.') : 'Review the change before it runs.') + txnNote,
         detail: flagged.map((f) => `${f.reason}\n   ${f.text.replace(/\s+/g, ' ').slice(0, 160)}`).join('\n\n') || undefined,
         confirmLabel: 'Apply',
         danger: flagged.length > 0,
@@ -242,7 +264,7 @@ function DesignerBody(props: { connectionId: string; schema: string; table?: str
         after: plan.after,
         lockTimeoutMs: Math.max(1, lockSeconds) * 1000
       })
-      const n = plan.statements.length + res.afterDone
+      const n = changes - plan.after.length + res.afterDone
       setDone(
         (isNew ? `Created ${schema}.${finalName}.` : `Applied ${n} change${n === 1 ? '' : 's'}.`) +
           (res.inTransaction ? ' It is part of your open transaction: commit to keep it.' : '')
@@ -259,6 +281,16 @@ function DesignerBody(props: { connectionId: string; schema: string; table?: str
       setSection('columns')
     } catch (err) {
       setApplyError(errorInfo(err))
+      if (errorInfo(err).code === 'ODG_DESIGN_PARTIAL') {
+        // MySQL kept the statements before the failed one: show the table as it is now
+        void useExplorerStore.getState().refreshLoaded(connectionId)
+        useUiStore.getState().bumpDesignVersion()
+        if (original?.originalName)
+          useEditorStore.getState().afterTableChanged(connectionId, schema, original.originalName, finalName, columnsChanged)
+        setTable(finalName)
+        await load(finalName)
+        return
+      }
       if (errorInfo(err).statementIndex !== undefined) setSection('sql')
     } finally {
       applyIdRef.current = null
@@ -272,7 +304,7 @@ function DesignerBody(props: { connectionId: string; schema: string; table?: str
 
   const openInEditor = (): void => {
     const editor = useEditorStore.getState()
-    editor.newQueryTab(connectionId, planAsScript(plan, inTxn))
+    editor.newQueryTab(connectionId, mysql ? mysqlPlanAsScript(plan) : planAsScript(plan, inTxn))
     // the edits now live in the query tab: no "discard?" question
     useUiStore.getState().setDesignDirty(false)
     onClose()
@@ -340,7 +372,13 @@ function DesignerBody(props: { connectionId: string; schema: string; table?: str
                   <AlertTriangle size={14} /> This table is partitioned: changes apply to every partition.
                 </div>
               )}
-              {inTxn && (
+              {txnBlocks && (
+                <div className="import-banner error">
+                  <AlertTriangle size={14} /> A transaction is open on this connection. MySQL cannot change a table inside
+                  one: commit or roll back first.
+                </div>
+              )}
+              {inTxn && !mysql && (
                 <div className="import-banner">
                   <AlertTriangle size={14} /> A transaction is open on this connection. The change joins it and is kept
                   only when you commit.
@@ -376,6 +414,12 @@ function DesignerBody(props: { connectionId: string; schema: string; table?: str
                     aria-label="Table comment"
                   />
                 </label>
+                {loaded?.options && (
+                  <label>
+                    <span>Engine and collation</span>
+                    <span className="designer-readonly designer-options">{loaded.options}</span>
+                  </label>
+                )}
               </div>
 
               <div className="designer-tabs" role="tablist">
@@ -383,7 +427,7 @@ function DesignerBody(props: { connectionId: string; schema: string; table?: str
                   [
                     ['columns', `Columns (${counts.columns})`],
                     ['constraints', `Keys & constraints (${counts.constraints})`],
-                    ['indexes', `Indexes (${counts.indexes})`],
+                    ['indexes', `${mysql ? 'Indexes & unique keys' : 'Indexes'} (${counts.indexes})`],
                     ['sql', `Review SQL${total ? ` (${total})` : ''}`]
                   ] as Array<[Section, string]>
                 ).map(([id, label]) => (
@@ -405,6 +449,7 @@ function DesignerBody(props: { connectionId: string; schema: string; table?: str
                   <ColumnsEditor
                     draft={draft}
                     original={original}
+                    dialect={dialect}
                     onPatch={patchColumn}
                     onRemoveNew={(k) => removeNew('columns', k)}
                     onAdd={addColumn}
@@ -413,6 +458,7 @@ function DesignerBody(props: { connectionId: string; schema: string; table?: str
                 {section === 'constraints' && (
                   <ConstraintsEditor
                     draft={draft}
+                    dialect={dialect}
                     connectionId={connectionId}
                     laterSteps={laterSteps}
                     cascaded={cascaded}
@@ -425,6 +471,7 @@ function DesignerBody(props: { connectionId: string; schema: string; table?: str
                 {section === 'indexes' && (
                   <IndexesEditor
                     draft={draft}
+                    dialect={dialect}
                     laterSteps={laterSteps}
                     cascaded={cascaded}
                     onPatch={patchIndex}
@@ -434,7 +481,7 @@ function DesignerBody(props: { connectionId: string; schema: string; table?: str
                   />
                 )}
               </fieldset>
-              {section === 'sql' && <Review plan={plan} failedIndex={applyError?.statementIndex} />}
+              {section === 'sql' && <Review plan={plan} dialect={dialect} failedIndex={applyError?.statementIndex} />}
 
               {applyError && (
                 <div className="import-banner error designer-apply-error">
@@ -497,7 +544,7 @@ function DesignerBody(props: { connectionId: string; schema: string; table?: str
                     type="button"
                     className="btn primary"
                     onClick={apply}
-                    disabled={!editable || readOnly || total === 0 || plan.errors.length > 0}
+                    disabled={!editable || readOnly || txnBlocks || total === 0 || plan.errors.length > 0}
                   >
                     {isNew ? 'Create table' : 'Apply'}
                   </button>
@@ -515,16 +562,18 @@ function DesignerBody(props: { connectionId: string; schema: string; table?: str
 function ColumnsEditor(props: {
   draft: TableDesign
   original: TableDesign | null
+  dialect: SqlDialect
   onPatch: (key: string, p: Partial<DesignColumn>) => void
   onRemoveNew: (key: string) => void
   onAdd: () => void
 }): JSX.Element {
-  const { draft, original, onPatch, onRemoveNew, onAdd } = props
+  const { draft, original, dialect, onPatch, onRemoveNew, onAdd } = props
+  const mysql = dialect === 'mysql'
   const orig = new Map((original?.columns ?? []).map((c) => [c.key, c]))
   return (
     <div className="designer-list">
       <datalist id="designer-types">
-        {COMMON_TYPES.map((t) => (
+        {(mysql ? MYSQL_TYPES : COMMON_TYPES).map((t) => (
           <option key={t} value={t} />
         ))}
       </datalist>
@@ -539,7 +588,8 @@ function ColumnsEditor(props: {
       {draft.columns.map((c) => {
         const o = orig.get(c.key)
         const locked = !!c.generatedExpr || c.inherited
-        const typeChanged = !!o && c.type.trim() !== o.type
+        const typeChanged = !!o && (mysql ? normalizeType(c.type) !== normalizeType(o.type) : c.type.trim() !== o.type)
+        const kept = [c.collation, c.extra].filter(Boolean).join(' ')
         const changed = !o || (o && JSON.stringify({ ...o, using: '' }) !== JSON.stringify({ ...c, using: '' }))
         return (
           <div key={c.key} className={'designer-col-row' + (c.dropped ? ' dropped' : '') + (changed && !c.dropped ? (o ? ' changed' : ' added') : '')}>
@@ -558,6 +608,7 @@ function ColumnsEditor(props: {
                 value={c.type}
                 onChange={(e) => onPatch(c.key, { type: e.target.value })}
                 disabled={c.dropped || locked}
+                title={mysql && kept ? `Kept as it is: ${kept}` : undefined}
                 aria-label={`Type of ${c.name || 'new column'}`}
               />
               <input
@@ -572,20 +623,23 @@ function ColumnsEditor(props: {
                 <span className="designer-readonly mono" title="Generated column: its expression is not edited here">
                   = {c.generatedExpr}
                 </span>
-              ) : c.identity && o ? (
+              ) : c.identity && o && !mysql ? (
                 <span className="designer-readonly">identity ({c.identity === 'a' ? 'always' : 'by default'})</span>
-              ) : !o ? (
+              ) : !o || mysql ? (
                 <span className="designer-default">
                   <select
                     value={c.identity}
-                    onChange={(e) => onPatch(c.key, { identity: e.target.value as DesignColumn['identity'] })}
+                    onChange={(e) => {
+                      const identity = e.target.value as DesignColumn['identity']
+                      onPatch(c.key, mysql && identity ? { identity, nullable: false } : { identity })
+                    }}
                     disabled={c.dropped}
-                    aria-label="Identity"
-                    title="Fill the column from a sequence"
+                    aria-label={mysql ? `Value of ${c.name || 'new column'}` : 'Identity'}
+                    title={mysql ? 'Number the rows automatically' : 'Fill the column from a sequence'}
                   >
                     <option value="">value</option>
-                    <option value="a">identity</option>
-                    <option value="d">identity (by default)</option>
+                    {!mysql && <option value="a">identity</option>}
+                    <option value="d">{mysql ? 'AUTO_INCREMENT' : 'identity (by default)'}</option>
                   </select>
                   {!c.identity && (
                     <input
@@ -639,7 +693,12 @@ function ColumnsEditor(props: {
                 )}
               </span>
             </div>
-            {typeChanged && !c.dropped && (
+            {typeChanged && !c.dropped && mysql && (
+              <div className="designer-col-extra">
+                {o!.type} → {c.type.trim() || '?'}
+              </div>
+            )}
+            {typeChanged && !c.dropped && !mysql && (
               <div className="designer-col-extra">
                 <span>
                   {o!.type} → {c.type.trim() || '?'}. Convert existing values with
@@ -694,6 +753,7 @@ function ColumnPicker(props: {
 
 function ConstraintsEditor(props: {
   draft: TableDesign
+  dialect: SqlDialect
   connectionId: string
   laterSteps: boolean
   cascaded: Set<string>
@@ -702,13 +762,14 @@ function ConstraintsEditor(props: {
   onAdd: (kind: DesignConstraint['kind']) => void
   autoName: (kind: 'u' | 'c' | 'f' | 'i', current: string, before: string[], after: string[]) => string
 }): JSX.Element {
-  const { draft, connectionId, laterSteps, cascaded, onPatch, onRemoveNew, onAdd, autoName } = props
+  const { draft, dialect, connectionId, laterSteps, cascaded, onPatch, onRemoveNew, onAdd, autoName } = props
+  const mysql = dialect === 'mysql'
   const hasPk = draft.constraints.some((c) => c.kind === 'p' && !c.dropped)
   return (
     <div className="designer-list">
       {draft.constraints.length === 0 && <div className="designer-empty">No keys or constraints.</div>}
       {draft.constraints.map((c) => {
-        const dropped = c.dropped || (!!c.originalName && cascaded.has(c.originalName))
+        const dropped = c.dropped || (!!c.originalName && cascaded.has(c.key))
         if (c.originalName) {
           return (
             <div key={c.key} className={'designer-item' + (dropped ? ' dropped' : c.name !== c.originalName ? ' changed' : '')}>
@@ -717,7 +778,8 @@ function ConstraintsEditor(props: {
                 className="designer-input designer-item-name"
                 value={c.name}
                 onChange={(e) => onPatch(c.key, { name: e.target.value })}
-                disabled={dropped}
+                disabled={dropped || mysql}
+                title={mysql ? 'MySQL cannot rename a key or check: drop it and add it again' : undefined}
                 aria-label={`Name of constraint ${c.originalName}`}
               />
               <code className="designer-def" title={c.definition}>
@@ -743,13 +805,15 @@ function ConstraintsEditor(props: {
           <div key={c.key} className="designer-item added new-item">
             <div className="designer-item-top">
               <span className={`designer-kind k-${c.kind}`}>{KIND_LABEL[c.kind]}</span>
-              <input
-                className="designer-input designer-item-name"
-                value={c.name}
-                placeholder="name (optional)"
-                onChange={(e) => onPatch(c.key, { name: e.target.value })}
-                aria-label="Constraint name"
-              />
+              {!(mysql && c.kind === 'p') && (
+                <input
+                  className="designer-input designer-item-name"
+                  value={c.name}
+                  placeholder="name (optional)"
+                  onChange={(e) => onPatch(c.key, { name: e.target.value })}
+                  aria-label="Constraint name"
+                />
+              )}
               <span className="spacer" />
               <button type="button" className="btn icon-only" title="Remove" aria-label="Remove new constraint" onClick={() => onRemoveNew(c.key)}>
                 <Trash2 size={12} />
@@ -784,7 +848,7 @@ function ConstraintsEditor(props: {
               </div>
             )}
             {c.kind === 'f' && (
-              <ForeignKeyFields c={c} connectionId={connectionId} laterSteps={laterSteps} onPatch={(p) => onPatch(c.key, p)} />
+              <ForeignKeyFields c={c} dialect={dialect} schema={draft.schema} connectionId={connectionId} laterSteps={laterSteps} onPatch={(p) => onPatch(c.key, p)} />
             )}
           </div>
         )
@@ -793,9 +857,12 @@ function ConstraintsEditor(props: {
         <button type="button" className="btn designer-add" onClick={() => onAdd('p')} disabled={hasPk} title={hasPk ? 'The table has a primary key' : undefined}>
           <Plus size={12} /> Primary key
         </button>
-        <button type="button" className="btn designer-add" onClick={() => onAdd('u')}>
-          <Plus size={12} /> Unique
-        </button>
+        {/* in MySQL a unique key is an index: it lives with the indexes */}
+        {!mysql && (
+          <button type="button" className="btn designer-add" onClick={() => onAdd('u')}>
+            <Plus size={12} /> Unique
+          </button>
+        )}
         <button type="button" className="btn designer-add" onClick={() => onAdd('f')}>
           <Plus size={12} /> Foreign key
         </button>
@@ -809,11 +876,16 @@ function ConstraintsEditor(props: {
 
 function ForeignKeyFields(props: {
   c: DesignConstraint
+  dialect: SqlDialect
+  /** the table's own schema */
+  schema: string
   connectionId: string
   laterSteps: boolean
   onPatch: (p: Partial<DesignConstraint>) => void
 }): JSX.Element {
-  const { c, connectionId, laterSteps, onPatch } = props
+  const { c, dialect, schema, connectionId, laterSteps, onPatch } = props
+  // InnoDB has no SET DEFAULT
+  const actions = Object.entries(FK_ACTIONS).filter(([k]) => dialect !== 'mysql' || k !== 'd')
   const [tables, setTables] = useState<Array<{ schema: string; name: string }>>([])
   const [refCols, setRefCols] = useState<string[] | null>(null)
 
@@ -834,19 +906,23 @@ function ForeignKeyFields(props: {
   useEffect(() => {
     if (!c.refTable.trim()) return setRefCols(null)
     let live = true
-    void window.api.design
-      .load(connectionId, { schema: c.refSchema || 'public', table: c.refTable })
-      .then((r) => {
-        if (!live) return
-        if (!r) return setRefCols(null)
-        setRefCols(r.design.columns.map((x) => x.name))
-        // point at the referenced table's primary key by default
-        const pk = r.design.constraints.find((k) => k.kind === 'p')
-        if (pk && c.refColumns.length === 0) onPatch({ refColumns: pk.columns.map((k) => r.design.columns.find((x) => x.key === k)?.name ?? '') })
-      })
-      .catch(() => live && setRefCols(null))
+    // not on every keystroke: loading a table takes a connection of its own on MySQL
+    const t = setTimeout(() => {
+      void window.api.design
+        .load(connectionId, { schema: c.refSchema || (dialect === 'mysql' ? schema : 'public'), table: c.refTable })
+        .then((r) => {
+          if (!live) return
+          if (!r) return setRefCols(null)
+          setRefCols(r.design.columns.map((x) => x.name))
+          // point at the referenced table's primary key by default
+          const pk = r.design.constraints.find((k) => k.kind === 'p')
+          if (pk && c.refColumns.length === 0) onPatch({ refColumns: pk.columns.map((k) => r.design.columns.find((x) => x.key === k)?.name ?? '') })
+        })
+        .catch(() => live && setRefCols(null))
+    }, 200)
     return () => {
       live = false
+      clearTimeout(t)
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [connectionId, c.refSchema, c.refTable])
@@ -907,7 +983,7 @@ function ForeignKeyFields(props: {
       <div className="designer-field">
         <span>On delete</span>
         <select value={c.onDelete} onChange={(e) => onPatch({ onDelete: e.target.value as FkAction })} aria-label="On delete">
-          {Object.entries(FK_ACTIONS).map(([k, v]) => (
+          {actions.map(([k, v]) => (
             <option key={k} value={k}>
               {v}
             </option>
@@ -915,7 +991,7 @@ function ForeignKeyFields(props: {
         </select>
         <span>On update</span>
         <select value={c.onUpdate} onChange={(e) => onPatch({ onUpdate: e.target.value as FkAction })} aria-label="On update">
-          {Object.entries(FK_ACTIONS).map(([k, v]) => (
+          {actions.map(([k, v]) => (
             <option key={k} value={k}>
               {v}
             </option>
@@ -934,6 +1010,7 @@ function ForeignKeyFields(props: {
 
 function IndexesEditor(props: {
   draft: TableDesign
+  dialect: SqlDialect
   laterSteps: boolean
   cascaded: Set<string>
   onPatch: (key: string, p: Partial<DesignIndex>) => void
@@ -941,12 +1018,13 @@ function IndexesEditor(props: {
   onAdd: () => void
   autoName: (kind: 'u' | 'c' | 'f' | 'i', current: string, before: string[], after: string[]) => string
 }): JSX.Element {
-  const { draft, laterSteps, cascaded, onPatch, onRemoveNew, onAdd, autoName } = props
+  const { draft, dialect, laterSteps, cascaded, onPatch, onRemoveNew, onAdd, autoName } = props
+  const mysql = dialect === 'mysql'
   return (
     <div className="designer-list">
-      {draft.indexes.length === 0 && <div className="designer-empty">No indexes besides those of the keys.</div>}
+      {draft.indexes.length === 0 && <div className="designer-empty">{mysql ? 'No indexes besides the primary key.' : 'No indexes besides those of the keys.'}</div>}
       {draft.indexes.map((i) => {
-        const dropped = i.dropped || (!!i.originalName && cascaded.has(i.originalName))
+        const dropped = i.dropped || (!!i.originalName && cascaded.has(i.key))
         if (i.originalName) {
           return (
             <div key={i.key} className={'designer-item' + (dropped ? ' dropped' : i.name !== i.originalName ? ' changed' : '')}>
@@ -988,11 +1066,17 @@ function IndexesEditor(props: {
                 onChange={(e) => onPatch(i.key, { name: e.target.value })}
                 aria-label="Index name"
               />
-              <label className="designer-option">
-                <input type="checkbox" checked={i.unique} onChange={(e) => onPatch(i.key, { unique: e.target.checked })} /> Unique
-              </label>
-              <select value={i.method} onChange={(e) => onPatch(i.key, { method: e.target.value })} aria-label="Index method">
-                {INDEX_METHODS.map((m) => (
+              {(!mysql || i.method === 'btree') && (
+                <label className="designer-option">
+                  <input type="checkbox" checked={i.unique} onChange={(e) => onPatch(i.key, { unique: e.target.checked })} /> Unique
+                </label>
+              )}
+              <select
+                value={i.method}
+                onChange={(e) => onPatch(i.key, mysql && e.target.value !== 'btree' ? { method: e.target.value, unique: false } : { method: e.target.value })}
+                aria-label="Index method"
+              >
+                {(mysql ? MYSQL_INDEX_METHODS : INDEX_METHODS).map((m) => (
                   <option key={m} value={m}>
                     {m}
                   </option>
@@ -1012,16 +1096,46 @@ function IndexesEditor(props: {
                 onChange={(columns) => onPatch(i.key, { columns, name: autoName('i', i.name, i.columns, columns) })}
               />
             </div>
-            <div className="designer-field">
-              <span>Only rows where</span>
-              <input
-                className="designer-input mono grow"
-                value={i.where}
-                placeholder="(all rows)"
-                onChange={(e) => onPatch(i.key, { where: e.target.value })}
-                aria-label="Partial index condition"
-              />
-            </div>
+            {mysql && i.method === 'btree' && i.columns.some((k) => PREFIXABLE.test(draft.columns.find((c) => c.key === k)?.type.trim() ?? '')) && (
+              <div className="designer-field">
+                <span title="Index only the start of long values; TEXT and BLOB columns need it">First characters</span>
+                {i.columns.map((k) => {
+                  const col = draft.columns.find((c) => c.key === k)
+                  if (!col || !PREFIXABLE.test(col.type.trim())) return null
+                  return (
+                    <label key={k} className="designer-option">
+                      {col.name}
+                      <input
+                        type="number"
+                        min={1}
+                        max={3072}
+                        className="designer-input designer-prefix"
+                        value={i.prefixes?.[k] ?? ''}
+                        placeholder="all"
+                        onChange={(e) => {
+                          const n = Math.floor(Number(e.target.value))
+                          const { [k]: _old, ...others } = i.prefixes ?? {}
+                          onPatch(i.key, { prefixes: n > 0 ? { ...others, [k]: n } : others })
+                        }}
+                        aria-label={`Characters of ${col.name} to index`}
+                      />
+                    </label>
+                  )
+                })}
+              </div>
+            )}
+            {!mysql && (
+              <div className="designer-field">
+                <span>Only rows where</span>
+                <input
+                  className="designer-input mono grow"
+                  value={i.where}
+                  placeholder="(all rows)"
+                  onChange={(e) => onPatch(i.key, { where: e.target.value })}
+                  aria-label="Partial index condition"
+                />
+              </div>
+            )}
             {laterSteps && (
               <label className="designer-field designer-option">
                 <input type="checkbox" checked={i.concurrently} onChange={(e) => onPatch(i.key, { concurrently: e.target.checked })} />
@@ -1038,8 +1152,8 @@ function IndexesEditor(props: {
   )
 }
 
-function Review(props: { plan: ReturnType<typeof planDesign>; failedIndex?: number }): JSX.Element {
-  const { plan, failedIndex } = props
+function Review(props: { plan: ReturnType<typeof planDesign>; dialect: SqlDialect; failedIndex?: number }): JSX.Element {
+  const { plan, dialect, failedIndex } = props
   return (
     <div className="designer-review">
       {plan.errors.map((e) => (
@@ -1056,7 +1170,13 @@ function Review(props: { plan: ReturnType<typeof planDesign>; failedIndex?: numb
         <div className="designer-empty">Nothing to run yet.</div>
       ) : (
         <>
-          <div className="designer-review-label">In one transaction</div>
+          <div className="designer-review-label">
+            {dialect !== 'mysql'
+              ? 'In one transaction'
+              : plan.statements.length === 1
+                ? 'In one statement: all of it is applied, or nothing'
+                : 'One at a time: MySQL cannot undo a finished statement'}
+          </div>
           <ol className="designer-sql">
             {plan.statements.map((s, i) => (
               <li key={i} className={failedIndex === i ? 'failed' : ''}>

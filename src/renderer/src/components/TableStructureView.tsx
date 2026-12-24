@@ -18,7 +18,7 @@ import type { TableStructureInfo, BrowseTarget } from '@shared/models/explorer'
 import { useEditorStore } from '@renderer/state/editor'
 import { useUiStore } from '@renderer/state/ui'
 import { extractApiError } from '@renderer/lib/api'
-import { ENGINE_LABELS, useEngine } from '@renderer/lib/engine'
+import { ENGINE_LABELS, supports, useEngine } from '@renderer/lib/engine'
 
 interface Props {
   tabId: string
@@ -130,7 +130,7 @@ export function TableStructureView(props: Props): JSX.Element {
         <div className="spacer" />
 
         <div className="structure-actions">
-          {structure?.kind === 'table' && engine !== 'mysql' && (
+          {structure?.kind === 'table' && supports(connectionId, 'designer') && (
             <button
               className="btn icon-btn"
               onClick={() => useUiStore.getState().openDesigner({ connectionId, schema: target.schema, table: target.table })}

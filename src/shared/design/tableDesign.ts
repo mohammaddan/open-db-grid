@@ -8,6 +8,7 @@
 // statement. Names are always quoted; comments are string literals.
 
 import { quoteIdent, quoteLiteral } from '@shared/sql/filters'
+import type { SqlDialect } from '@shared/sql/dialect'
 import { assessStatements, type SafetyContext, type SafetyVerdict } from '@shared/sql/safety'
 
 /** pg_constraint.confupdtype / confdeltype codes */
@@ -38,6 +39,8 @@ export interface DesignColumn {
   virtual?: boolean
   /** quoted collation name when it is not the type's own; loaded columns only */
   collation?: string
+  /** MySQL: other attributes of a loaded column (INVISIBLE, SRID …), kept as they are */
+  extra?: string
   /** comes from a parent table: cannot be renamed, retyped or dropped here */
   inherited: boolean
   dropped: boolean
@@ -84,6 +87,8 @@ export interface DesignIndex {
   where: string
   /** new index on an existing table: build without blocking writes, after the commit */
   concurrently: boolean
+  /** MySQL: how many characters of a column to index, by column key */
+  prefixes?: Record<string, number>
   /** loaded: pg_get_indexdef; on a new index (schema diff) used as its SQL */
   definition: string
   /** loaded index on expressions: kept or dropped, not edited */
@@ -102,6 +107,8 @@ export interface TableDesign {
   columns: DesignColumn[]
   constraints: DesignConstraint[]
   indexes: DesignIndex[]
+  /** MySQL: the table as SHOW CREATE TABLE prints it, to notice any change by someone else */
+  source?: string
 }
 
 /** a table as loaded from the server */
@@ -111,6 +118,8 @@ export interface LoadedTableDesign {
   editable: boolean
   /** why it cannot be edited here */
   reason?: string
+  /** MySQL: storage engine and collation, shown but not edited */
+  options?: string
 }
 
 export interface ApplyDesignRequest {
@@ -160,12 +169,18 @@ export type DesignOp =
   | 'rename-table'
   | 'create-index-concurrently'
   | 'validate-constraint'
+  // MySQL: every change in one ALTER TABLE
+  | 'alter-table'
 
 export interface PlannedStatement {
   sql: string
   op: DesignOp
   /** index name for steps that may leave something behind on failure */
   indexName?: string
+  /** how many changes one statement makes; 1 when not given */
+  changes?: number
+  /** what in a combined statement needs a yes from the user */
+  reasons?: string[]
 }
 
 export interface DesignPlan {
@@ -233,15 +248,23 @@ export function emptyTable(schema: string): TableDesign {
 }
 
 /** a name PostgreSQL would choose, for the designer to fill in */
-export function suggestName(design: TableDesign, kind: 'p' | 'u' | 'c' | 'f' | 'i', columnKeys: string[]): string {
+export function suggestName(
+  design: TableDesign,
+  kind: 'p' | 'u' | 'c' | 'f' | 'i',
+  columnKeys: string[],
+  dialect: SqlDialect = 'postgresql'
+): string {
+  // MySQL's primary key has no name of its own
+  if (dialect === 'mysql' && kind === 'p') return ''
   const cols = columnKeys.map((k) => design.columns.find((c) => c.key === k)?.name).filter(Boolean)
   const suffix = { p: 'pkey', u: 'key', c: 'check', f: 'fkey', i: 'idx' }[kind]
   const parts = kind === 'p' ? [design.name, suffix] : [design.name, ...cols, suffix]
-  return parts.filter(Boolean).join('_').slice(0, 63)
+  return parts.filter(Boolean).join('_').slice(0, dialect === 'mysql' ? 64 : 63)
 }
 
 /** a short fingerprint of what the designer was built from; applying refuses if the table changed since */
 export function designFingerprint(d: TableDesign): string {
+  if (d.source) return [d.schema, d.originalName ?? '', d.source].join('\u0002')
   const parts = [
     d.schema,
     d.originalName ?? '',
@@ -625,8 +648,16 @@ export function assessDesign(plan: DesignPlan, ctx: SafetyContext): SafetyVerdic
   const flagged = base.action === 'confirm' ? [...base.flagged] : []
   if (ctx.protection.confirmDangerous || ctx.production) {
     all.forEach((s, index) => {
+      const at = flagged.findIndex((f) => f.index === index)
+      if (s.reasons?.length) {
+        // a combined ALTER: name every dangerous part, not only the first one found
+        const reason = s.reasons.join('; ')
+        if (at >= 0) flagged[at] = { ...flagged[at], reason }
+        else flagged.push({ index, kind: 'ALTER', text: s.sql, reason })
+        return
+      }
       const reason = DANGEROUS_OPS[s.op]
-      if (reason && !flagged.some((f) => f.index === index)) flagged.push({ index, kind: 'ALTER', text: s.sql, reason })
+      if (reason && at < 0) flagged.push({ index, kind: 'ALTER', text: s.sql, reason })
     })
   }
   flagged.sort((a, b) => a.index - b.index)

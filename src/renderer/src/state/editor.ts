@@ -23,6 +23,7 @@ import { classifyStatement } from '@shared/sql/classifier'
 import { locateError } from '@shared/sql/errorLocation'
 import { blockStarts, managesOwnTransaction } from '@shared/sql/scriptTransaction'
 import { buildBrowseSql, type FilterCondition } from '@shared/sql/filters'
+import { qualifiedName } from '@shared/sql/dialect'
 import { dialectOf, supports, unsupportedReason } from '@renderer/lib/engine'
 import type { BrowseSort, PageBounds } from '@shared/sql/keyset'
 import type { BrowseOptions } from '@shared/models/explorer'
@@ -362,7 +363,7 @@ export const useEditorStore = create<EditorState>((set, get) => ({
           ...t,
           browseTarget,
           title: t.title === from ? to : t.title,
-          sql: from === to ? t.sql : `SELECT * FROM "${schema.replace(/"/g, '""')}"."${to.replace(/"/g, '""')}"`,
+          sql: from === to ? t.sql : `SELECT * FROM ${qualifiedName(dialectOf(connectionId), schema, to)}`,
           ...(columnsChanged ? { filters: [], appliedFilters: [], browseSort: null } : {})
         }
       })

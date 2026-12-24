@@ -5664,6 +5664,12 @@ button.status-item.update-notice:hover {
   text-overflow: ellipsis;
   white-space: nowrap;
 }
+.designer-options {
+  line-height: 26px;
+}
+.designer-dialog input.designer-prefix {
+  width: 64px;
+}
 .designer-row-actions {
   display: flex;
   justify-content: flex-end;
