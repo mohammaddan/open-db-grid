@@ -63,6 +63,8 @@ export interface ImportResult {
   deletedRows?: number
   /** sequences moved up past imported ids */
   sequencesAdjusted: string[]
+  /** values that were stored, but not as the column's type says (SQLite) */
+  warnings?: string[]
   /** ran inside the user's open transaction (not committed yet) */
   inTransaction: boolean
 }

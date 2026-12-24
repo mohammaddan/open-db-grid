@@ -252,6 +252,18 @@ never replaces a file that is there. The SQLite version is the one inside Electr
   `VACUUM`, `DETACH` and PRAGMAs that SQLite ignores inside a transaction (such as
   `foreign_keys`) before anything runs. `ATTACH`, temporary tables and PRAGMA settings last until you
   disconnect or stop a statement in the writing process.
+- **Import** (CSV, TSV, JSON, JSON Lines into an existing table, append or replace) runs in a process of
+  its own, so other tabs can go on reading; other changes to the file have to wait. Past about 256 MB of
+  changes it locks readers out too until it ends (not with `journal_mode` WAL). Inside your
+  open transaction it joins that and undoes only itself when it fails or is stopped. An error names the
+  line, and for a foreign key the missing row; in a table that refers to itself, a row must come after the
+  one it refers to. An `id` column is filled from the file. SQLite takes text into number columns: the
+  import does so too, and tells you how many values and where the first one is. In a column without a
+  type `42` becomes a number and `007` stays text. To bring back what the app exported, use JSON: its
+  CSV export writes NULL as the word `NULL`, which comes back as text.
+- **Query plans:** Explain shows SQLite's steps as a tree, marking full scans, sorts, and temporary structures
+  and indexes. SQLite gives no costs, row counts or times, and has no Explain Analyze. A plan
+  copied from the `sqlite3` shell opens too.
 - **Foreign keys** are enforced (as if `PRAGMA foreign_keys = ON`); other programs may not do so.
 - **Errors** mark their place in the editor when SQLite's message is enough to find it.
 
@@ -414,11 +426,11 @@ Hints in the toolbar, tooltips and command palette always show the keys in effec
 ## 9. Running the tests
 
 ```bash
-npm run test:unit                    # 346 unit tests (no external deps)
+npm run test:unit                    # 355 unit tests (no external deps)
 
 npm run db:up                        # dockerized PostgreSQL 16 on 127.0.0.1:54329
 npm run db:mysql:up                  # dockerized MySQL 8.4 on 127.0.0.1:33069
-npm run test:integration             # 273 tests: 148 PostgreSQL, 80 MySQL, 45 SQLite
+npm run test:integration             # 293 tests: 148 PostgreSQL, 80 MySQL, 65 SQLite
 npm run db:down
 npm run db:mysql:down
 
@@ -444,7 +456,8 @@ without strict mode, partial failure, stale tables, open transactions, lock time
 find nothing: whole databases, foreign keys whose columns change type, collations, trigger order, stored `sql_mode`; left-out
 objects, a limited account, a failure halfway, a changed target). SQLite, on real temporary files: missing,
 junk and new files, read-only, files locked by another program, stopping (a query, a waiting statement, inside a
-transaction, halfway through a 300k-row update), paging over mixed types and NULLs, tables without `rowid` or primary key, edits, export.
+transaction, halfway through a 300k-row update), paging over mixed types and NULLs, tables without `rowid` or primary key, edits, export,
+import (100k typed rows, error lines, triggers that end the transaction, stopping with and without a transaction), query plans.
 
 Headless sanity check (CI): `xvfb-run -a electron scripts/full-app-check.js --no-sandbox` —
 verifies the real main process boots, the IPC bridge is present, and React mounts.
@@ -479,8 +492,8 @@ lists every action with its current keys.
   (table tabs do). MariaDB is untested.
 - MySQL session state (`SET`, user variables, temporary tables) lasts one statement outside a
   transaction; see §4.
-- **Not yet for SQLite** (hidden for SQLite connections): file import, the table designer, schema diff and query
-  plans. Encrypted files (SQLCipher), extensions and files over SSH are not supported.
+- **Not yet for SQLite** (hidden for SQLite connections): the table designer, schema diff and Explain
+  Analyze. Encrypted files (SQLCipher), extensions and files over SSH are not supported.
 - SQL Server awaits a driver implementation (the interface is ready).
 - SSH tunnels support password + key-file auth (no agent forwarding or 2FA prompts yet).
 - Query cancellation is statement-level; `pg_terminate_backend` is not
@@ -508,5 +521,5 @@ lists every action with its current keys.
 
 ## 12. Recommended next features
 
-1. **SQLite phase 2:** CSV/JSON import and query plans, then the table designer.
+1. **SQLite table designer.**
 2. **macOS and Windows packages** (signed), using the same auto-update pipeline.

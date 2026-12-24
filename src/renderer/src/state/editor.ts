@@ -849,7 +849,7 @@ async cancelRun(tabId) {
   async explain(tabId, analyze, confirmed = false) {
     const tab = get().tabs.find((t) => t.id === tabId)
     if (!tab?.connectionId) return
-    const why = unsupportedReason(tab.connectionId, 'explain')
+    const why = unsupportedReason(tab.connectionId, analyze ? 'explainAnalyze' : 'explain')
     if (why) {
       useUiStore.getState().pushToast('info', why)
       return

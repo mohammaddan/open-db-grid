@@ -58,10 +58,10 @@ const PALETTE_ACTIONS: ActionId[] = [
   'settings'
 ]
 
-/** actions an engine may lack (MySQL phase 1): left out of the palette there */
+/** actions an engine may lack (see lib/engine): left out of the palette there */
 const ACTION_FEATURE: Partial<Record<ActionId, EngineFeature>> = {
   explain: 'explain',
-  explainAnalyze: 'explain',
+  explainAnalyze: 'explainAnalyze',
   importData: 'import',
   toggleOneTransaction: 'scriptTransaction',
   editTable: 'designer',

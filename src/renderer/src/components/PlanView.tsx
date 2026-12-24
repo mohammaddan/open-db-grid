@@ -13,7 +13,8 @@ const HOTSPOT_ICON: Record<HotspotKind, JSX.Element> = {
   disk: <HardDrive size={11} />,
   loops: <Repeat size={11} />,
   sort: <ArrowUpDown size={11} />,
-  temp: <Layers size={11} />
+  temp: <Layers size={11} />,
+  autoindex: <Layers size={11} />
 }
 const HOTSPOT_LABEL: Record<HotspotKind, string> = {
   slow: 'Slow',
@@ -22,7 +23,8 @@ const HOTSPOT_LABEL: Record<HotspotKind, string> = {
   disk: 'Disk',
   loops: 'Many loops',
   sort: 'Sort',
-  temp: 'Temporary table'
+  temp: 'Temporary table',
+  autoindex: 'Temporary index'
 }
 
 interface Row {
@@ -36,7 +38,12 @@ function flatten(node: PlanNode, depth: number, collapsed: Set<number>, out: Row
   return out
 }
 
-function heaviest(root: PlanNode): PlanNode {
+/** the step to look at first: the first hotspot where no step has a cost, else the heaviest */
+function heaviest({ root, stepsOnly }: PlanDoc): PlanNode {
+  if (stepsOnly) {
+    const flagged = (n: PlanNode): PlanNode | undefined => (n.hotspots.length ? n : n.children.map(flagged).find(Boolean))
+    return flagged(root) ?? root.children[0] ?? root
+  }
   let best = root
   const visit = (n: PlanNode): void => {
     if (n.share > best.share) best = n
@@ -56,12 +63,12 @@ function onWhat(n: PlanNode): string {
 
 export function PlanView({ doc }: { doc: PlanDoc }): JSX.Element {
   const [collapsed, setCollapsed] = useState<Set<number>>(() => new Set())
-  const [selectedId, setSelectedId] = useState<number>(() => heaviest(doc.root).id)
+  const [selectedId, setSelectedId] = useState<number>(() => heaviest(doc).id)
   const listRef = useRef<HTMLDivElement>(null)
 
   useEffect(() => {
     setCollapsed(new Set())
-    setSelectedId(heaviest(doc.root).id)
+    setSelectedId(heaviest(doc).id)
   }, [doc])
 
   const rows = useMemo(() => flatten(doc.root, 0, collapsed, []), [doc, collapsed])
@@ -101,7 +108,11 @@ export function PlanView({ doc }: { doc: PlanDoc }): JSX.Element {
   return (
     <div className="plan-view">
       <div className="plan-summary">
-        {doc.analyzed ? (
+        {doc.stepsOnly ? (
+          <span>
+            Steps and indexes<span className="muted"> · SQLite gives no costs, row counts or times</span>
+          </span>
+        ) : doc.analyzed ? (
           <>
             {doc.executionMs !== undefined && (
               <span>
@@ -125,7 +136,9 @@ export function PlanView({ doc }: { doc: PlanDoc }): JSX.Element {
             )}
           </span>
         )}
-        <span>{doc.nodeCount} steps</span>
+        <span>
+          {doc.nodeCount} step{doc.nodeCount === 1 ? '' : 's'}
+        </span>
         {hotspotCount > 0 && (
           <span className="plan-hot-count">
             <AlertTriangle size={11} /> {hotspotCount} hotspot{hotspotCount === 1 ? '' : 's'}
@@ -139,12 +152,16 @@ export function PlanView({ doc }: { doc: PlanDoc }): JSX.Element {
         ))}
       </div>
       <div className="plan-split">
-        <div className="plan-tree" ref={listRef} tabIndex={0} onKeyDown={onKey} role="tree" aria-label="Query plan">
+        <div className={'plan-tree' + (doc.stepsOnly ? ' steps-only' : '')} ref={listRef} tabIndex={0} onKeyDown={onKey} role="tree" aria-label="Query plan">
           <div className="plan-row plan-head">
             <span className="plan-col-step">Step</span>
-            <span className="plan-col-bar">{doc.analyzed ? 'Own time' : 'Own cost'}</span>
-            <span className="plan-col-rows" title="Actual rows per loop / estimated rows">Rows / est.</span>
-            <span className="plan-col-loops">Loops</span>
+            {!doc.stepsOnly && (
+              <>
+                <span className="plan-col-bar">{doc.analyzed ? 'Own time' : 'Own cost'}</span>
+                <span className="plan-col-rows" title="Actual rows per loop / estimated rows">Rows / est.</span>
+                <span className="plan-col-loops">Loops</span>
+              </>
+            )}
           </div>
           {rows.map(({ node, depth }) => {
             const own = doc.analyzed ? node.exclusiveMs : node.exclusiveCost
@@ -179,24 +196,28 @@ export function PlanView({ doc }: { doc: PlanDoc }): JSX.Element {
                     </span>
                   ))}
                 </span>
-                <span className="plan-col-bar">
-                  <span className="plan-bar">
-                    <span className={level(node.share)} style={{ width: `${Math.max(node.share * 100, own ? 1 : 0)}%` }} />
-                  </span>
-                  <span className="plan-bar-text">
-                    {node.neverExecuted
-                      ? 'never executed'
-                      : doc.analyzed
-                        ? `${fmtMs(own ?? 0)} · ${Math.round(node.share * 100)}%`
-                        : `${(own ?? 0).toLocaleString('en-US', { maximumFractionDigits: 0 })} · ${Math.round(node.share * 100)}%`}
-                  </span>
-                </span>
-                <span className="plan-col-rows">
-                  {node.actualRows !== undefined && <strong>{fmtCount(node.actualRows)}</strong>}
-                  {node.actualRows !== undefined && node.planRows !== undefined && ' / '}
-                  {node.planRows !== undefined && <span className="muted">{fmtCount(node.planRows)}</span>}
-                </span>
-                <span className="plan-col-loops">{node.loops !== undefined && node.loops !== 1 ? fmtCount(node.loops) : ''}</span>
+                {!doc.stepsOnly && (
+                  <>
+                    <span className="plan-col-bar">
+                      <span className="plan-bar">
+                        <span className={level(node.share)} style={{ width: `${Math.max(node.share * 100, own ? 1 : 0)}%` }} />
+                      </span>
+                      <span className="plan-bar-text">
+                        {node.neverExecuted
+                          ? 'never executed'
+                          : doc.analyzed
+                            ? `${fmtMs(own ?? 0)} · ${Math.round(node.share * 100)}%`
+                            : `${(own ?? 0).toLocaleString('en-US', { maximumFractionDigits: 0 })} · ${Math.round(node.share * 100)}%`}
+                      </span>
+                    </span>
+                    <span className="plan-col-rows">
+                      {node.actualRows !== undefined && <strong>{fmtCount(node.actualRows)}</strong>}
+                      {node.actualRows !== undefined && node.planRows !== undefined && ' / '}
+                      {node.planRows !== undefined && <span className="muted">{fmtCount(node.planRows)}</span>}
+                    </span>
+                    <span className="plan-col-loops">{node.loops !== undefined && node.loops !== 1 ? fmtCount(node.loops) : ''}</span>
+                  </>
+                )}
               </div>
             )
           })}

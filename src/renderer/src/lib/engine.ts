@@ -5,21 +5,22 @@ import { dialectOfEngine, type SqlDialect } from '@shared/sql/dialect'
 import { dialectForEngine, type SqlDialectId } from '@shared/sql/formatter'
 import { useConnectionsStore } from '@renderer/state/connections'
 
-/** features some engines don't have yet (MySQL: one-transaction runs; SQLite: the designer, import, diff, plans) */
-export type EngineFeature = 'designer' | 'import' | 'diff' | 'explain' | 'scriptTransaction'
+/** features some engines don't have yet (MySQL: one-transaction runs; SQLite: the designer, diff, EXPLAIN ANALYZE) */
+export type EngineFeature = 'designer' | 'import' | 'diff' | 'explain' | 'explainAnalyze' | 'scriptTransaction'
 
 const FEATURE_NAMES: Record<EngineFeature, string> = {
   designer: 'The table designer',
   import: 'File import',
   diff: 'Schema diff',
   explain: 'Query plans',
+  explainAnalyze: 'Explain Analyze',
   scriptTransaction: '"One transaction"'
 }
 
 const UNSUPPORTED: Record<DatabaseEngine, ReadonlySet<EngineFeature>> = {
   postgresql: new Set(),
   mysql: new Set(['scriptTransaction']),
-  sqlite: new Set(['designer', 'import', 'diff', 'explain'])
+  sqlite: new Set(['designer', 'diff', 'explainAnalyze'])
 }
 
 export const ENGINE_LABELS: Record<DatabaseEngine, string> = { postgresql: 'PostgreSQL', mysql: 'MySQL', sqlite: 'SQLite' }

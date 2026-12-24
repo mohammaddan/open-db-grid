@@ -17,7 +17,9 @@ import type { WorkerReply, WorkerRequest, WorkerRows, WorkerColumn, WorkerState 
 export class SqliteError extends Error {
   constructor(
     message: string,
-    readonly errcode?: number
+    readonly errcode?: number,
+    /** which row of a batch failed */
+    readonly row?: number
   ) {
     super(message)
     this.name = 'SqliteError'
@@ -157,7 +159,7 @@ export class SqliteProcess {
       })
     })
     this.state = reply.state
-    if (!reply.ok) throw new SqliteError(reply.error.message, reply.error.errcode)
+    if (!reply.ok) throw new SqliteError(reply.error.message, reply.error.errcode, reply.error.row)
     return reply.value as T
   }
 
@@ -238,14 +240,18 @@ export class SqliteProcess {
     return 'stopped'
   }
 
+  /** takes a waiting job out; one that already runs goes on */
+  remove(key: string): boolean {
+    const at = this.queue.findIndex((j) => j.key === key)
+    if (at < 0) return false
+    const [job] = this.queue.splice(at, 1)
+    job.reject(new SqliteStopped('cancelled', false))
+    return true
+  }
+
   /** stops the job with this key: a waiting one is taken out, a running one ends the process */
   stop(key: string): StopResult {
-    const at = this.queue.findIndex((j) => j.key === key)
-    if (at >= 0) {
-      const [job] = this.queue.splice(at, 1)
-      job.reject(new SqliteStopped('cancelled', false))
-      return 'removed'
-    }
+    if (this.remove(key)) return 'removed'
     if (this.running?.key === key) return this.stopRunning(this.running, 'cancelled')
     return 'none'
   }

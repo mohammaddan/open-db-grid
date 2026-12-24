@@ -5162,6 +5162,9 @@ button.status-item.update-notice:hover {
   cursor: default;
   white-space: nowrap;
 }
+.steps-only .plan-row {
+  grid-template-columns: minmax(0, 1fr);
+}
 .plan-row:hover {
   background: var(--hover-bg);
 }

@@ -1,12 +1,13 @@
 // Import data into a table: pick a file, check the preview and column
 // mapping, choose append or replace, then watch progress. The import itself
-// runs in main (COPY, all or nothing).
+// runs in main (all or nothing).
 
 import { useEffect, useMemo, useRef, useState } from 'react'
 import { AlertTriangle, CheckCircle2, FileUp, Loader2, X } from 'lucide-react'
 import { useUiStore } from '@renderer/state/ui'
 import { useConnectionsStore } from '@renderer/state/connections'
 import { useEditorStore } from '@renderer/state/editor'
+import { engineOf } from '@renderer/lib/engine'
 import { useSettingsStore } from '@renderer/state/settings'
 import {
   autoMapColumns,
@@ -82,6 +83,7 @@ function ImportDialogBody(props: {
 
   // table columns for mapping
   useEffect(() => {
+    const sqlite = engineOf(connectionId) === 'sqlite'
     void window.api.explorer
       .structure(connectionId, target)
       .then((info) =>
@@ -91,7 +93,8 @@ function ImportDialogBody(props: {
             dataType: c.dataType,
             nullable: c.nullable,
             hasDefault: (c.defaultValue !== null && c.defaultValue !== undefined) || Boolean(c.identity),
-            identity: c.identity || undefined,
+            // SQLite's INTEGER PRIMARY KEY is an ordinary column to fill: skipping it would renumber the rows
+            identity: sqlite ? undefined : c.identity || undefined,
             generated: c.generated
           }))
         )
@@ -288,6 +291,11 @@ function ImportDialogBody(props: {
                   Moved {result.sequencesAdjusted.join(', ')} past the imported ids, so new rows get fresh ids.
                 </div>
               )}
+              {result.warnings?.map((w) => (
+                <div className="import-banner" key={w}>
+                  <AlertTriangle size={14} /> <span>{w}</span>
+                </div>
+              ))}
               {result.inTransaction && (
                 <div className="import-banner">
                   <AlertTriangle size={14} /> Not saved yet: commit the open transaction to keep these rows.

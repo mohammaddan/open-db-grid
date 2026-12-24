@@ -19,6 +19,8 @@ import type { DriverSession } from './DatabaseDriver'
 import { DatabaseError } from './errors'
 import { streamExport } from './postgresExport'
 import { mapResultKind } from './postgresHelpers'
+import { SqliteRowError, importIntoSqlite } from './sqliteImport'
+import type { CopyFileInput } from './postgresImport'
 import { SqliteError, SqliteProcess, SqliteStopped, type SqliteConn } from './SqliteProcess'
 import {
   exploreSqlite,
@@ -59,6 +61,9 @@ import type {
   TableSearchResult,
   TableStructureInfo
 } from '@shared/models/explorer'
+import { sqlitePlanLines } from '@shared/plan/sqlitePlan'
+import { ImportParseError } from '@shared/import/parse'
+import type { ImportResult } from '@shared/models/importData'
 import type { TransactionStatus } from '@shared/models/transactions'
 import type { FilterCondition } from '@shared/sql/filters'
 import { buildBrowseSql, buildWhereClause } from '@shared/sql/filters'
@@ -103,6 +108,17 @@ const AHEAD = { rows: 10_000, bytes: 16 * 1024 * 1024, ms: 60 }
 /** rows kept of a statement that can't be run again (RETURNING, PRAGMA) */
 const INLINE_ROW_CAP = 10_000
 const MAX_READERS = 4
+/** one round of inserts: how soon Stop is heard */
+const IMPORT_SLICE_MS = 200
+/** after this, stopping an import ends its process (a long DELETE can't be asked to stop) */
+const IMPORT_STOP_GRACE_MS = 1500
+/**
+ * Once its changes outgrow the cache (2 MB by default), a transaction writes
+ * into the file early and locks every reader out until it ends. 256 MB, in KiB.
+ */
+const IMPORT_CACHE = -262_144
+/** a finished import waits this many times the busy timeout for readers of the file */
+const IMPORT_COMMIT_TRIES = 6
 const READER_IDLE_MS = 30_000
 const MAX_BUFFERS = 12
 const ORDER_VALUE_PREFIX = '__odg_o'
@@ -111,6 +127,14 @@ const NOT_AVAILABLE = (what: string): DatabaseError =>
   new DatabaseError({ message: `${what} is not available for SQLite connections yet.`, code: 'ODG_NOT_SUPPORTED' })
 
 const READ_ONLY = (what: string): DatabaseError => new DatabaseError({ message: what, sqlState: '25006', code: '25006' })
+
+interface ImportJob {
+  cancelled: boolean
+  /** the end is being saved: ending the process now could go either way */
+  finishing: boolean
+  /** its own process, or null when it runs in the user's transaction */
+  own: SqliteProcess | null
+}
 
 interface ResultSession {
   sql: string
@@ -137,8 +161,9 @@ export class SqliteDriverSession implements DriverSession {
   private custom = false
   private txnStartedAt: number | null = null
   private exporting = 0
-  /** processes of running exports: they end with the connection */
-  private readonly exporters = new Set<SqliteProcess>()
+  /** processes of running exports and imports: they end with the connection */
+  private readonly helpers = new Set<SqliteProcess>()
+  private readonly imports = new Map<string, ImportJob>()
   private disposed = false
   private readonly results = new Map<string, ResultSession>()
   private readonly counts = new Map<string, Promise<number | undefined>>()
@@ -253,14 +278,14 @@ export class SqliteDriverSession implements DriverSession {
 
   private async explainError(err: unknown, c: SqliteConn, sql?: string): Promise<unknown> {
     if (!(err instanceof SqliteError)) return err
-    const info = toSqliteError(err, this.exporting > 0)
+    const info = toSqliteError(err, this.busyWith())
     if (sql) info.position = await locateSqliteError(sql, err.message, (s) => c.describe(s))
     return new DatabaseError(info)
   }
 
   private toError(err: unknown): unknown {
     if (err instanceof DatabaseError) return err
-    if (err instanceof SqliteError) return new DatabaseError(toSqliteError(err, this.exporting > 0))
+    if (err instanceof SqliteError) return new DatabaseError(toSqliteError(err, this.busyWith()))
     if (!(err instanceof SqliteStopped)) return err
     const lost = 'Your open transaction was rolled back, because stopping SQLite ends its process.'
     switch (err.why) {
@@ -280,6 +305,11 @@ export class SqliteDriverSession implements DriverSession {
           code: 'ODG_PROCESS_LOST'
         })
     }
+  }
+
+  /** which of the app's own long jobs may be what holds the file */
+  private busyWith(importing = this.imports.size > 0): 'export' | 'import' | undefined {
+    return importing ? 'import' : this.exporting > 0 ? 'export' : undefined
   }
 
   private forget(): void {
@@ -863,7 +893,7 @@ export class SqliteDriverSession implements DriverSession {
     // the full result, read from the start: by a process of its own, so nothing else waits for it
     await this.recovering
     const own = this.onSession || this.disposed ? null : new SqliteProcess(this.file, true, READER_BUSY_TIMEOUT_MS)
-    if (own) this.exporters.add(own)
+    if (own) this.helpers.add(own)
     this.exporting++
     try {
       return await (own ?? this.session).run(async (c) => {
@@ -887,9 +917,191 @@ export class SqliteDriverSession implements DriverSession {
       throw this.toError(err)
     } finally {
       this.exporting--
-      if (own) this.exporters.delete(own)
+      if (own) this.helpers.delete(own)
       await own?.close()
     }
+  }
+
+  // -------------------------------------------------------------------------
+  // Query plans
+  // -------------------------------------------------------------------------
+
+  /** which tables and indexes a statement would use; the statement itself does not run */
+  async explain(sql: string, analyze: boolean): Promise<ExplainResult> {
+    if (analyze) throw NOT_AVAILABLE('Explain Analyze')
+    // some PRAGMAs take effect while they are prepared, even under EXPLAIN
+    if (!['SELECT', 'INSERT', 'UPDATE', 'DELETE'].includes(classifyStatement(sql, 'sqlite').kind)) {
+      throw new DatabaseError({ message: 'Only SELECT, INSERT, UPDATE and DELETE statements have a query plan.' })
+    }
+    const startedAt = Date.now()
+    const r = await this.read((c) => c.query(`EXPLAIN QUERY PLAN ${sql}`), { sql })
+    if (r.rows.length === 0) {
+      throw new DatabaseError({ message: 'SQLite has no plan for this statement: it reads no table.' })
+    }
+    const steps = r.rows.map(([id, parent, , detail]) => ({ id: Number(id), parent: Number(parent), detail: String(detail) }))
+    return { rows: sqlitePlanLines(steps), analyzed: false, durationMs: Date.now() - startedAt }
+  }
+
+  // -------------------------------------------------------------------------
+  // Import
+  // -------------------------------------------------------------------------
+
+  async importFile(
+    importId: string,
+    input: CopyFileInput,
+    mode: 'append' | 'replace',
+    onProgress: (rows: number, bytesRead: number) => void
+  ): Promise<ImportResult> {
+    if (this.readOnly) throw READ_ONLY('This connection is read-only — importing data is not allowed.')
+    const startedAt = Date.now()
+    this.checkLostTxn()
+    await this.recovering
+    if (this.disposed) throw new DatabaseError({ message: 'The connection is closed.' })
+    // a process of its own keeps other tabs working; the user's transaction is only in the session's
+    const own = this.onSession ? null : new SqliteProcess(this.file, false, BUSY_TIMEOUT_MS)
+    const job: ImportJob = { cancelled: false, finishing: false, own }
+    this.imports.set(importId, job)
+    if (own) this.helpers.add(own)
+    const cancelled = (): DatabaseError => new DatabaseError({ message: 'Import cancelled. No rows were added.', code: 'ODG_IMPORT_CANCELLED' })
+    const check = (): void => {
+      if (job.cancelled) throw cancelled()
+    }
+    const busy = (): 'export' | 'import' | undefined => this.busyWith(this.imports.size > 1)
+    const q = (name: string): string => quoteIdentIn('sqlite', name)
+
+    const work = async (c: SqliteConn): Promise<ImportResult> => {
+      check()
+      const info = await sqliteTable(c, input.schema, input.table)
+      if (info.columns.length === 0) throw new DatabaseError({ message: `Table ${input.schema}.${input.table} was not found.` })
+      if (info.kind !== 'table') throw new DatabaseError({ message: `${input.table} is a view: import into a table.` })
+      const targets = input.mapping.filter((x): x is string => x !== null)
+      if (new Set(targets).size !== targets.length) {
+        throw new DatabaseError({ message: 'Each table column can be filled from one file column only.' })
+      }
+      for (const name of targets) {
+        const col = info.columns.find((x) => x.name === name)
+        if (!col) throw new DatabaseError({ message: `Column "${name}" does not exist in ${input.schema}.${input.table}.` })
+        if (col.generated) throw new DatabaseError({ message: `Column "${name}" is generated and cannot be imported into.` })
+      }
+      const inUserTxn = c.inTxn
+      if (own) await c.query(`PRAGMA cache_size = ${IMPORT_CACHE}`)
+      await c.query(inUserTxn ? 'SAVEPOINT odg_import' : 'BEGIN IMMEDIATE')
+      try {
+        let deletedRows: number | undefined
+        if (mode === 'replace') {
+          try {
+            deletedRows = (await c.query(`DELETE FROM ${q(input.schema)}.${q(input.table)}`, { drain: true })).changes
+          } catch (err) {
+            if (!(err instanceof SqliteError) || err.errcode !== FOREIGN_KEY) throw err
+            throw new DatabaseError({
+              ...toSqliteError(err),
+              message: `The rows in ${input.table} can't be deleted: rows of other tables refer to them.`
+            })
+          }
+        }
+        const { rows, warnings } = await importIntoSqlite(input, info.columns, {
+          insert: (sql, batch) => c.ask({ op: 'insert', sql, rows: batch, ms: IMPORT_SLICE_MS }),
+          check,
+          onProgress
+        })
+        for (let n = 1; ; n++) {
+          check()
+          job.finishing = true
+          try {
+            await c.query(inUserTxn ? 'RELEASE odg_import' : 'COMMIT')
+            break
+          } catch (err) {
+            job.finishing = false
+            // someone still reads the file: a long import is worth waiting for
+            if (err instanceof SqliteError && ((err.errcode ?? 0) & 0xff) === 5 && c.inTxn && n < IMPORT_COMMIT_TRIES) continue
+            throw err
+          }
+        }
+        return { rows, durationMs: Date.now() - startedAt, deletedRows, sequencesAdjusted: [], inTransaction: inUserTxn, ...(warnings.length ? { warnings } : {}) }
+      } catch (err) {
+        if (err instanceof SqliteStopped) throw err
+        const stillOpen = c.inTxn
+        const e = await this.importError(err, c, input, busy()).catch((x: unknown) => x)
+        if (stillOpen && inUserTxn) {
+          await c.query('ROLLBACK TO odg_import')
+          await c.query('RELEASE odg_import')
+        } else if (stillOpen) {
+          await c.query('ROLLBACK')
+        } else if (inUserTxn && e instanceof DatabaseError) {
+          throw new DatabaseError({
+            ...e.info,
+            message: `${e.info.message}\nSQLite rolled back the whole transaction: the earlier statements in it were undone.`,
+            code: 'ODG_TXN_LOST'
+          })
+        }
+        throw e
+      }
+    }
+
+    try {
+      const key = importKey(importId)
+      return own ? await own.run(work, { key }) : await this.write(work, { key })
+    } catch (err) {
+      if (err instanceof SqliteStopped && own && !this.disposed) {
+        // it ended while writing: the session, which may write, puts the file right before others read it
+        this.recovering = this.session.run((c) => c.query('SELECT count(*) FROM sqlite_schema'), { first: true }).catch(() => undefined)
+      }
+      // stopped, but never hide that the user's transaction went with it
+      const lostTxn = err instanceof SqliteStopped ? err.hadTxn && !own : err instanceof DatabaseError && LOST_TXN.has(err.info.code ?? '')
+      if (job.cancelled && !lostTxn) throw cancelled()
+      if (err instanceof SqliteError) throw new DatabaseError(toSqliteError(err, busy()))
+      throw this.toError(err)
+    } finally {
+      this.imports.delete(importId)
+      this.browseCounts.clear()
+      if (own) this.helpers.delete(own)
+      await own?.close()
+    }
+  }
+
+  /** what went wrong, with the line of the file and, for a missing parent row, which one */
+  private async importError(err: unknown, c: SqliteConn, input: CopyFileInput, busyWith?: 'export' | 'import'): Promise<unknown> {
+    if (err instanceof ImportParseError) return new DatabaseError({ message: err.message, code: 'ODG_IMPORT_PARSE' })
+    if (err instanceof SqliteError) return new DatabaseError(toSqliteError(err, busyWith))
+    if (!(err instanceof SqliteRowError)) return err
+    const info = toSqliteError(err.error, busyWith)
+    const code = err.error.errcode ?? 0
+    // a locked file or a full disk has nothing to do with the row
+    if (![18, 19, 20].includes(code & 0xff)) return new DatabaseError(info)
+    let message = info.message
+    if (code === 20) message = 'The value for the INTEGER PRIMARY KEY is not a whole number.'
+    if (code === FOREIGN_KEY && c.inTxn) {
+      for (const fk of await sqliteForeignKeys(c, input.schema, input.table).catch(() => [])) {
+        const values = fk.columns.map((name) => err.values.get(name))
+        if (values.some((v) => v === null || v === undefined)) continue
+        const at = fk.refColumns.map((name) => `${quoteIdentIn('sqlite', name)} = ?`).join(' AND ')
+        const found = await c
+          .query(`SELECT 1 FROM ${qualifiedName('sqlite', input.schema, fk.refTable)} WHERE ${at}`, { params: values, rows: 1 })
+          .catch(() => null)
+        if (found?.rows.length === 0) {
+          const pairs = fk.refColumns.map((name, i) => `${name} = ${String(values[i]).slice(0, 80)}`).join(', ')
+          message = `${fk.columns.join(', ')} refers to a row that ${fk.refTable} doesn't have (${pairs}).`
+          break
+        }
+      }
+    }
+    return new DatabaseError({ ...info, message: `${err.where}: ${message}` })
+  }
+
+  /** stops a running import between two rounds of inserts, or takes a waiting one out */
+  async cancelImport(importId: string): Promise<void> {
+    const job = this.imports.get(importId)
+    if (!job || job.cancelled) return
+    job.cancelled = true
+    const key = importKey(importId)
+    if (!job.own) {
+      // never by ending the process: the user's transaction lives in it
+      this.session.remove(key)
+      return
+    }
+    setTimeout(() => {
+      if (this.imports.get(importId) === job && !job.finishing) job.own?.stop(key)
+    }, IMPORT_STOP_GRACE_MS).unref()
   }
 
   // -------------------------------------------------------------------------
@@ -1113,10 +1325,6 @@ export class SqliteDriverSession implements DriverSession {
   // Not for SQLite yet (the UI hides these)
   // -------------------------------------------------------------------------
 
-  async importFile(): Promise<never> {
-    throw NOT_AVAILABLE('File import')
-  }
-  async cancelImport(): Promise<void> {}
   async tableDesign(): Promise<never> {
     throw NOT_AVAILABLE('The table designer')
   }
@@ -1127,16 +1335,13 @@ export class SqliteDriverSession implements DriverSession {
   async schemaSnapshot(): Promise<never> {
     throw NOT_AVAILABLE('Schema diff')
   }
-  async explain(): Promise<ExplainResult> {
-    throw NOT_AVAILABLE('The query plan view')
-  }
 
   async dispose(): Promise<void> {
     if (this.disposed) return
     this.disposed = true
     clearInterval(this.reaper)
     this.results.clear()
-    await Promise.all([this.session, ...this.readers, ...this.exporters].map((p) => p.close()))
+    await Promise.all([this.session, ...this.readers, ...this.helpers].map((p) => p.close()))
     this.readers = []
   }
 }
@@ -1144,6 +1349,8 @@ export class SqliteDriverSession implements DriverSession {
 // ---------------------------------------------------------------------------
 // Helpers
 // ---------------------------------------------------------------------------
+
+const importKey = (id: string): string => `import:${id}`
 
 /** the file a connection names; ~ is the home folder */
 export function sqlitePath(raw: string): string {
@@ -1232,16 +1439,19 @@ const ERROR_NAMES: Record<number, string> = {
   26: 'SQLITE_NOTADB'
 }
 const READONLY_ROLLBACK = 776
+const FOREIGN_KEY = 787
+/** errors that also say the user's transaction is gone */
+const LOST_TXN = new Set(['ODG_TXN_LOST', 'ODG_PROCESS_LOST'])
 
-export function toSqliteError(err: SqliteError, exporting = false): QueryErrorInfo {
+export function toSqliteError(err: SqliteError, busyWith?: 'export' | 'import'): QueryErrorInfo {
   const extended = err.errcode ?? 0
   const primary = extended & 0xff
   const code = ERROR_NAMES[primary] ?? 'SQLITE_ERROR'
   const detail = extended ? `SQLite error ${extended} (${code}): ${err.message}` : undefined
   if (primary === 5) {
     return {
-      message: exporting
-        ? 'The file is locked: an export is still reading it. Nothing was changed. Try again when it is done.'
+      message: busyWith
+        ? `The file is locked: ${busyWith === 'export' ? 'an export is still reading' : 'an import is still writing to'} it. This did not run. Try again when it is done.`
         : `The file is locked by another program (or another tab's query), so this did not run. Try again when it is free.`,
       code,
       detail

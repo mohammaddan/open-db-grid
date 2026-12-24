@@ -682,10 +682,39 @@ describe('editing rows', () => {
   })
 })
 
+describe('query plans', () => {
+  it('shows the steps without running the statement', async () => {
+    const s = await connect()
+    const plan = async (sql: string): Promise<string[]> => (await s.explain(sql, false)).rows
+    expect(await plan('SELECT * FROM book b JOIN author a ON a.id = b.author_id ORDER BY b.cover')).toEqual([
+      'QUERY PLAN',
+      '|--SCAN b',
+      '|--SEARCH a USING INTEGER PRIMARY KEY (rowid=?)',
+      '`--USE TEMP B-TREE FOR ORDER BY'
+    ])
+    expect((await plan('DELETE FROM book WHERE title = ?'))[1]).toContain('SEARCH book USING')
+    expect(await value(s, 'SELECT count(*) FROM book')).toBe(2)
+    expect((await failure(s.explain('SELECT nope FROM book', false))).position).toBe(8)
+    expect((await failure(s.explain('INSERT INTO log VALUES (1, 2)', false))).message).toContain('reads no table')
+    // this one would take effect while it is only prepared
+    expect((await failure(s.explain('PRAGMA foreign_keys = off', false))).message).toContain('have a query plan')
+    expect(await value(s, 'PRAGMA foreign_keys')).toBe(1)
+  })
+  it('works on read-only connections and sees the open transaction', async () => {
+    const ro = await connect(file, { accessMode: 'read-only' })
+    expect((await ro.explain('UPDATE book SET price = 1', false)).rows).toContain('`--SCAN book')
+    const s = await connect()
+    await s.begin()
+    await s.execute('CREATE TABLE fresh(a)')
+    expect((await s.explain('SELECT * FROM fresh', false)).rows).toEqual(['QUERY PLAN', '`--SCAN fresh'])
+    await s.rollback()
+  })
+})
+
 describe('what SQLite connections do not offer yet', () => {
   it('says so', async () => {
     const s = await connect()
-    for (const p of [s.explain('SELECT 1', false), s.schemaSnapshot('main'), s.tableDesign('main', 'book')]) {
+    for (const p of [s.explain('SELECT 1', true), s.schemaSnapshot('main'), s.tableDesign('main', 'book')]) {
       expect((await failure(p)).code).toBe('ODG_NOT_SUPPORTED')
     }
   })

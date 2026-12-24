@@ -1,10 +1,11 @@
-// Query plans: PostgreSQL EXPLAIN output (JSON or text) and MySQL's tree
-// (mysqlPlan.ts) → one tree model with time spent in each step itself, its
+// Query plans: PostgreSQL EXPLAIN output (JSON or text), MySQL's tree
+// (mysqlPlan.ts) and SQLite's steps (sqlitePlan.ts) → one tree model with time spent in each step itself, its
 // share of the total, and hotspots. Pure: used by the renderer, main and tests.
 
 import { looksLikeMysqlTree, parseMysqlTree } from './mysqlPlan'
+import { looksLikeSqlitePlan, parseSqlitePlan } from './sqlitePlan'
 
-export type HotspotKind = 'slow' | 'estimate' | 'seqscan' | 'disk' | 'loops' | 'sort' | 'temp'
+export type HotspotKind = 'slow' | 'estimate' | 'seqscan' | 'disk' | 'loops' | 'sort' | 'temp' | 'autoindex'
 
 export interface Hotspot {
   kind: HotspotKind
@@ -55,6 +56,8 @@ export interface PlanNode {
 export interface PlanDoc {
   root: PlanNode
   analyzed: boolean
+  /** SQLite: which steps and indexes, without costs, rows or times */
+  stepsOnly?: boolean
   planningMs?: number
   executionMs?: number
   /** trigger times, JIT and other footer lines */
@@ -351,11 +354,12 @@ export function parsePlanText(text: string): PlanDoc {
   return finishPlan(root, planningMs, executionMs, footer)
 }
 
-/** JSON when it looks like JSON, a MySQL tree when it starts with "->", PostgreSQL text otherwise */
+/** JSON when it looks like JSON, a MySQL tree when it starts with "->", SQLite's by its branches, PostgreSQL text otherwise */
 export function parsePlan(input: string): PlanDoc {
   const t = input.trim()
   if (t.startsWith('[') || t.startsWith('{')) return parsePlanJson(t)
   if (looksLikeMysqlTree(input)) return parseMysqlTree(input)
+  if (looksLikeSqlitePlan(input)) return parseSqlitePlan(input)
   return parsePlanText(input)
 }
 

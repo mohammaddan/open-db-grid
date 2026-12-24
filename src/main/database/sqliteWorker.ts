@@ -37,6 +37,12 @@ export type WorkerRequest =
       ahead?: { rows: number; bytes: number; ms: number }
       drain?: boolean
     }
+  /**
+   * Runs one statement once per row, in order, and stops at the first that
+   * fails or after `ms`. Going on after a failure could add rows outside the
+   * transaction: a trigger may have ended it.
+   */
+  | { op: 'insert'; sql: string; rows: unknown[][]; ms: number }
   | { op: 'describe'; sql: string }
   | { op: 'cursor-open'; sql: string }
   | { op: 'cursor-next'; rows: number }
@@ -63,7 +69,8 @@ export interface WorkerState {
 
 export type WorkerReply =
   | { ok: true; value: unknown; state: WorkerState }
-  | { ok: false; error: { message: string; errcode?: number }; state: WorkerState }
+  /** row: which of an insert's rows failed */
+  | { ok: false; error: { message: string; errcode?: number; row?: number }; state: WorkerState }
 
 let db: DatabaseSync | null = null
 let unsafe = false
@@ -162,6 +169,24 @@ function query(req: Extract<WorkerRequest, { op: 'query' }>): WorkerRows {
   return { columns, rows, more, total: more ? undefined : seen, changes, lastRowid: '0' }
 }
 
+function insert(req: Extract<WorkerRequest, { op: 'insert' }>): { done: number; changes: number } {
+  const st = prepare(req.sql)
+  const until = Date.now() + req.ms
+  let done = 0
+  let changes = 0
+  try {
+    while (done < req.rows.length) {
+      // counted, not assumed: ON CONFLICT IGNORE in the table skips rows
+      changes += Number(st.run(...(req.rows[done] as SQLInputValue[])).changes)
+      done++
+      if (done % 50 === 0 && Date.now() > until) break
+    }
+  } catch (err) {
+    throw Object.assign(err as Error, { row: done })
+  }
+  return { done, changes }
+}
+
 /** with these journals a half-written file can't be put right again */
 function noteJournal(sql: string): void {
   if (!db || !/journal_mode|\battach\b/i.test(sql)) return
@@ -185,6 +210,8 @@ function handle(req: WorkerRequest): unknown {
     }
     case 'query':
       return query(req)
+    case 'insert':
+      return insert(req)
     case 'describe':
       return columnsOf(prepare(req.sql))
     case 'cursor-open': {
@@ -226,8 +253,8 @@ process.on('message', (req: WorkerRequest) => {
     const value = handle(req)
     reply = { ok: true, value, state: state() }
   } catch (err) {
-    const e = err as { message?: string; errcode?: number }
-    reply = { ok: false, error: { message: e.message ?? String(err), errcode: e.errcode }, state: state() }
+    const e = err as { message?: string; errcode?: number; row?: number }
+    reply = { ok: false, error: { message: e.message ?? String(err), errcode: e.errcode, row: e.row }, state: state() }
   }
   process.send?.(reply)
 })

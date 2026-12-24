@@ -13,6 +13,7 @@ import { closeTabSafe, useShortcutKeys } from '@renderer/lib/shortcuts'
 import { SqlEditor } from './SqlEditor'
 import { ResultTable } from './ResultTable'
 import { PlanView } from './PlanView'
+import { sqlitePlanLines } from '@shared/plan/sqlitePlan'
 import { parsePlanJson, planFromResultRows, type PlanDoc } from '@shared/plan/plan'
 import type { ExecuteResult } from '@shared/models/result'
 import { TableStructureView } from './TableStructureView'
@@ -523,6 +524,12 @@ function planOf(result: ExecuteResult | null): PlanDoc | null {
   const cols = result.columns ?? result.page?.columns
   // PostgreSQL names the column QUERY PLAN; MySQL's EXPLAIN FORMAT=TREE / ANALYZE, EXPLAIN
   const name = cols?.length === 1 ? cols[0].name : null
+  // SQLite's EXPLAIN QUERY PLAN, typed into the editor
+  if (result.page && !result.page.hasMore && cols?.map((c) => c.name).join() === 'id,parent,notused,detail') {
+    return planFromResultRows(
+      sqlitePlanLines(result.page.rows.map((r) => ({ id: Number(r.id), parent: Number(r.parent), detail: String(r.detail) })))
+    )
+  }
   if (!result.page || (name !== 'QUERY PLAN' && name !== 'EXPLAIN')) return null
   // only part of a long plan is loaded: a tree of it would be wrong
   if (result.page.hasMore) return null
