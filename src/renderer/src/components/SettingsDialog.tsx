@@ -16,6 +16,7 @@ import {
   type KeywordCase,
   type ProductionTint
 } from '@shared/models/settings'
+import type { ExportNull } from '@shared/models/result'
 import { formatSql } from '@shared/sql/formatter'
 
 type SectionId = 'editor' | 'results' | 'formatting' | 'safety' | 'shortcuts' | 'appearance' | 'updates'
@@ -258,6 +259,20 @@ export function SettingsDialog(): JSX.Element | null {
                 </div>
                 <p className="settings-hint indent">
                   &ldquo;Load more&rdquo; stops here to keep the app responsive. Export a result to get every row.
+                </p>
+                <div className="settings-row">
+                  <label htmlFor="set-null">NULL in CSV and TSV exports</label>
+                  <select
+                    id="set-null"
+                    value={settings.results.exportNull}
+                    onChange={(e) => void patch({ results: { exportNull: e.target.value as ExportNull } })}
+                  >
+                    <option value="empty">Empty cell</option>
+                    <option value="word">The word NULL</option>
+                  </select>
+                </div>
+                <p className="settings-hint indent">
+                  An empty cell is imported as NULL again; empty text is written as &quot;&quot;. The word NULL is imported as text.
                 </p>
               </section>
             )}

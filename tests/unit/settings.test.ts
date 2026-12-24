@@ -33,6 +33,12 @@ describe('normalizeSettings', () => {
     expect(s.protection).toEqual({ confirmDangerous: false, blockDestructiveDDL: false })
   })
 
+  it('writes NULL as an empty cell unless told otherwise', () => {
+    expect(normalizeSettings({}).results.exportNull).toBe('empty')
+    expect(normalizeSettings({ results: { exportNull: 'nil' } }).results.exportNull).toBe('empty')
+    expect(normalizeSettings({ results: { exportNull: 'word' } }).results.exportNull).toBe('word')
+  })
+
   it('never lets the row cap fall below one page', () => {
     const s = normalizeSettings({ results: { pageSize: 5000, maxLoadedRows: 1000 } })
     expect(s.results.maxLoadedRows).toBe(5000)

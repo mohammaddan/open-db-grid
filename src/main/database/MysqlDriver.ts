@@ -20,7 +20,7 @@
 
 import { randomUUID } from 'node:crypto'
 import mysql from 'mysql2'
-import type { FieldPacket, Pool, PoolConnection, PoolOptions, ResultSetHeader } from 'mysql2'
+import type { FieldPacket, Pool, PoolConnection, PoolOptions, QueryOptions, ResultSetHeader } from 'mysql2'
 import type { DriverSession } from './DatabaseDriver'
 import type { createSshTunnel } from './ssh'
 import { DatabaseError, cleanErrorMessage } from './errors'
@@ -221,10 +221,12 @@ class RowStream {
 
   constructor(
     private readonly conn: PoolConnection,
-    sql: string
+    sql: string,
+    /** JSON values as the server's text instead of parsed */
+    jsonStrings = false
   ) {
     this.ready = new Promise((resolve) => (this.readyResolve = resolve))
-    const q = conn.query(sql)
+    const q = conn.query(jsonStrings ? ({ sql, jsonStrings } as QueryOptions) : { sql })
     q.on('fields', (fields?: FieldPacket[]) => {
       if (fields && !this.fields) this.fields = fields
       this.readyResolve()
@@ -677,9 +679,9 @@ export class MysqlDriverSession implements DriverSession {
   }
 
   /** a stream on a connection of its own, past its column list */
-  private async startStream(sql: string): Promise<{ stream: RowStream; lease: Lease }> {
+  private async startStream(sql: string, jsonStrings = false): Promise<{ stream: RowStream; lease: Lease }> {
     const lease = await this.checkout()
-    const stream = new RowStream(lease.conn, sql)
+    const stream = new RowStream(lease.conn, sql, jsonStrings)
     try {
       await stream.start()
     } catch (err) {
@@ -1264,8 +1266,13 @@ export class MysqlDriverSession implements DriverSession {
     if (!r) {
       throw new DatabaseError({ message: 'Result set expired — run the query again before exporting.', code: 'EFORGE_SESSION_GONE' })
     }
+    const asText = req.format !== 'json'
     if (r.memory) {
-      const rows = r.memory
+      // these were parsed when they were read: JSON text again, a string in its quotes
+      const json = asText ? r.columns.filter((c) => /^json$/i.test(c.dataType)).map((c) => c.name) : []
+      const rows = json.length
+        ? r.memory.map((row) => ({ ...row, ...Object.fromEntries(json.map((k) => [k, row[k] == null ? null : JSON.stringify(row[k])])) }))
+        : r.memory
       let at = 0
       return streamExport(
         {
@@ -1280,7 +1287,7 @@ export class MysqlDriverSession implements DriverSession {
       )
     }
     // the full result, read again from the start on a connection of its own
-    const { stream, lease } = await this.startStream(r.sql)
+    const { stream, lease } = await this.startStream(r.sql, asText)
     const fields = stream.fields ?? []
     try {
       return await streamExport(

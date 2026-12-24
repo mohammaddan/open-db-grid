@@ -174,17 +174,21 @@ describe('importing into SQLite', () => {
 
   it('brings an exported table back as it was', async () => {
     outside((db) => db.exec(`CREATE TABLE e(id INTEGER PRIMARY KEY, big INT, data BLOB, t TEXT, r REAL);
-      INSERT INTO e VALUES (7, 9007199254740993, x'00ff10', 'a,"b"' || char(10) || 'c', 0.1), (3, -9223372036854775808, x'', '', -1.5e300), (900, NULL, NULL, NULL, NULL)`))
+      INSERT INTO e VALUES (7, 9007199254740993, x'00ff10', 'a,"b"' || char(10) || 'c', 0.1), (3, -9223372036854775808, x'', '', -1.5e300), (900, NULL, NULL, NULL, NULL),
+      (901, 1, x'22', 'NULL', 1), (902, 1, x'09', '"q', 1), (903, 1, x'0a', char(9) || 'tab', 1), (904, 1, x'0d', 'a' || char(13) || 'b' || char(13, 10) || '\\N', 1), (905, 1, x'30', '0x41', 1), (906, 1, x'31', ' x ', 1)`))
     const s = await connect()
     const before = rows('SELECT quote(id) || quote(big) || quote(data) || quote(t) || quote(r) AS x FROM e ORDER BY id')
-    // JSON: the app's CSV export writes NULL as the word NULL
-    const path = join(dir, 'e.json')
     const res = await s.execute('SELECT * FROM e', { sessionKey: 'k' })
-    await s.exportResult({ connectionId: 'x', sessionId: 'k', format: 'json', filePath: path })
     const cols = res.columns!.map((c) => c.name)
     expect(cols).toEqual(['id', 'big', 'data', 't', 'r'])
-    await run(s, { ...input('', 'e', cols, { format: 'json' }), filePath: path }, 'replace')
-    expect(rows('SELECT quote(id) || quote(big) || quote(data) || quote(t) || quote(r) AS x FROM e ORDER BY id')).toEqual(before)
+    for (const [format, delimiter] of [['csv', ','], ['tsv', '\t'], ['json', ',']] as const) {
+      const path = join(dir, 'e.' + format)
+      await s.execute('SELECT * FROM e', { sessionKey: 'k' })
+      await s.exportResult({ connectionId: 'x', sessionId: 'k', format, filePath: path })
+      const over = { format: format === 'json' ? format : ('csv' as const), csv: { delimiter, header: true, emptyIsNull: true } }
+      await run(s, { ...input('', 'e', cols, over), filePath: path }, 'replace')
+      expect([format, rows('SELECT quote(id) || quote(big) || quote(data) || quote(t) || quote(r) AS x FROM e ORDER BY id')]).toEqual([format, before])
+    }
   })
 
   it('leaves other tabs working while it runs', async () => {

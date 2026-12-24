@@ -259,8 +259,7 @@ never replaces a file that is there. The SQLite version is the one inside Electr
   line, and for a foreign key the missing row; in a table that refers to itself, a row must come after the
   one it refers to. An `id` column is filled from the file. SQLite takes text into number columns: the
   import does so too, and tells you how many values and where the first one is. In a column without a
-  type `42` becomes a number and `007` stays text. To bring back what the app exported, use JSON: its
-  CSV export writes NULL as the word `NULL`, which comes back as text.
+  type `42` becomes a number and `007` stays text.
 - **Query plans:** Explain shows SQLite's steps as a tree, marking full scans, sorts, and temporary structures
   and indexes. SQLite gives no costs, row counts or times, and has no Explain Analyze. A plan
   copied from the `sqlite3` shell opens too.
@@ -412,8 +411,18 @@ a column header sorts the whole table on the server (NULLs last ascending, first
 key breaks ties), not only the rows on screen. The footer says how pages are ordered, or
 "no key: pages use OFFSET" for tables and views without a key.
 
+**Exports** (CSV, TSV, JSON) from a query tab hold the whole result, not only the loaded rows (inside a MySQL
+transaction, its first 100,000 rows). From a table tab they hold **only the page shown**: for a whole table, run
+`SELECT * FROM t` in a query tab and export that. In CSV and TSV an empty cell is
+NULL and `""` is empty text, as in PostgreSQL's own CSV, so the app's import brings back what was exported;
+Settings → Results can write the word `NULL` instead, which is imported as text. PostgreSQL values are the
+server's own text (arrays `{1,2}`, bytea `\x00ff`), binary values of MySQL and SQLite `0x…`. Limits: a NULL in
+a file with a single column is a blank line, which the import skips; MySQL geometry can't be imported; MySQL
+rounds FLOAT when it prints it; a SQLite column without a type turns the text `42` into a number;
+inside a MySQL transaction, a JSON `null` is exported as NULL and very large numbers inside JSON may lose digits.
+
 **Settings** (`Ctrl+,`, the gear in the toolbar, or the command palette): editor font and tab
-size, rows per page and the "load more" row limit, SQL formatting with a live preview, safety
+size, rows per page, the "load more" row limit and NULL in exports, SQL formatting with a live preview, safety
 confirmations, keyboard shortcuts, theme and updates. Changes apply immediately.
 
 **Keyboard shortcuts** (Settings → Shortcuts): every command is listed with its keys. Click **+**
@@ -426,11 +435,11 @@ Hints in the toolbar, tooltips and command palette always show the keys in effec
 ## 9. Running the tests
 
 ```bash
-npm run test:unit                    # 355 unit tests (no external deps)
+npm run test:unit                    # 359 unit tests (no external deps)
 
 npm run db:up                        # dockerized PostgreSQL 16 on 127.0.0.1:54329
 npm run db:mysql:up                  # dockerized MySQL 8.4 on 127.0.0.1:33069
-npm run test:integration             # 293 tests: 148 PostgreSQL, 80 MySQL, 65 SQLite
+npm run test:integration             # 295 tests: 149 PostgreSQL, 81 MySQL, 65 SQLite
 npm run db:down
 npm run db:mysql:down
 

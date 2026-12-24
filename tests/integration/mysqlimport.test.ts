@@ -2,7 +2,7 @@
 // Skips without one; CI sets REQUIRE_MYSQL so a missing server fails.
 
 import { describe, expect, it, beforeAll, afterAll } from 'vitest'
-import { mkdtemp, writeFile } from 'node:fs/promises'
+import { mkdtemp, readFile, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import type { Connection } from 'mysql2/promise'
@@ -303,5 +303,40 @@ run('MySQL query plans', () => {
   it('reports errors with the statement line', async () => {
     const err = await session.explain('SELECT *\nFROM nope_table', false).catch((e) => e.info ?? e)
     expect(err.message).toMatch(/^ERROR 1146 \(42S02\): Table 'odg_test.nope_table' doesn't exist$/)
+  })
+})
+
+describe.skipIf(!hasMysql)('exported files', () => {
+  it('come back as they were, from a transaction too', async () => {
+    const cols = ['id', 't', 'b', 'bi', 'j', 'n', 'big', 'd', 'at', 'flag', 'e']
+    await admin.query(String.raw`DROP TABLE IF EXISTS exp_src; DROP TABLE IF EXISTS exp_dst;
+      CREATE TABLE exp_src (id INT PRIMARY KEY, t TEXT, b VARBINARY(20), bi BIT(12), j JSON, n DECIMAL(30,10), big BIGINT UNSIGNED, d DOUBLE, at DATETIME(6), flag BOOLEAN, e ENUM('x','y'));
+      CREATE TABLE exp_dst LIKE exp_src;
+      INSERT INTO exp_src VALUES
+        (1, 'a,"b"\n\tc\r\nd\re', X'00FF22', b'101', '"s"', 12345678901234567890.1, 18446744073709551615, 0.1, '2024-01-01 00:00:00.123456', 1, 'x'),
+        (2, '', '', 0, '{"a": "x\\"y", "k": [1, null]}', 0, 0, -1.5e300, '1999-12-31', 0, 'y'),
+        (3, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL),
+        (4, 'NULL', 'NULL', 1, '[]', 1, 1, 1, '1999-12-31', 1, 'x'),
+        (5, '"q\\N', X'0A', 1, 'true', 1, 1, 1, '1999-12-31', 1, 'x'),
+        (6, '0x41', X'41', 1, '7', 1, 1, 1, '1999-12-31', 1, 'x')`)
+    const sum = `CONCAT_WS('|', id, IFNULL(HEX(t),'-'), IFNULL(HEX(b),'-'), IFNULL(bi+0,'-'), IFNULL(CAST(j AS CHAR),'-'), IFNULL(n,'-'), IFNULL(big,'-'), IFNULL(d,'-'), IFNULL(at,'-'), IFNULL(flag,'-'), IFNULL(e,'-'))`
+    const dump = async (t: string): Promise<unknown> => (await admin.query(`SELECT ${sum} AS x FROM ${t} ORDER BY id`))[0]
+    const was = await dump('exp_src')
+    for (const [format, delimiter, txn] of [['csv', ',', false], ['tsv', '\t', false], ['csv', ',', true]] as const) {
+      if (txn) await session.begin()
+      await session.execute('SELECT * FROM exp_src ORDER BY id', { sessionKey: 'rt' })
+      const filePath = join(dir, 'rt.' + format)
+      await session.exportResult({ connectionId: 'x', sessionId: 'rt', format, filePath })
+      if (txn) await session.rollback()
+      const res = await session.importFile('rt', input({ filePath, totalBytes: 1 }, 'exp_dst', cols, cols, { csv: { ...csv, delimiter } }), 'replace', () => undefined)
+      expect(res.rows).toBe(6)
+      expect([format, txn, await dump('exp_dst')]).toEqual([format, txn, was])
+    }
+    // JSON null and digits past 2^53 inside JSON: as the server's text
+    await session.execute(`SELECT CAST('null' AS JSON) AS j, CAST('{"n": 9007199254740993}' AS JSON) AS k`, { sessionKey: 'rt' })
+    const f = join(dir, 'j.tsv')
+    await session.exportResult({ connectionId: 'x', sessionId: 'rt', format: 'tsv', filePath: f })
+    expect(await readFile(f, 'utf8')).toBe('j\tk\nnull\t"{""n"": 9007199254740993}"\n')
+    await admin.query('DROP TABLE exp_src; DROP TABLE exp_dst')
   })
 })

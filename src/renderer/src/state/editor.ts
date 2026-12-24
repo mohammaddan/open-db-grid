@@ -933,7 +933,8 @@ async cancelRun(tabId) {
         connectionId: tab.connectionId,
         sessionId: tab.result.sessionId,
         format,
-        filePath
+        filePath,
+        options: { nullAs: useSettingsStore.getState().settings.results.exportNull }
       })
       useUiStore.getState().pushToast(
         'success',

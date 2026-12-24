@@ -824,7 +824,8 @@ export class PostgresDriverSession implements DriverSession {
         {
           columns,
           fetchNextPage: async (maxRows) => {
-            const res = await client.query(`FETCH FORWARD ${maxRows} FROM "${cursorName}"`)
+            const text = `FETCH FORWARD ${maxRows} FROM "${cursorName}"`
+            const res = await client.query(req.format === 'json' ? text : { text, types: SERVER_TEXT_TYPES })
             const rows = res.rows as unknown as Record<string, unknown>[]
             return { rows, hasMore: rows.length === maxRows }
           }
@@ -2059,6 +2060,12 @@ const RAW_TEMPORAL_TYPES = {
     }
     return pgTypes.getTypeParser(oid, format)
   }
+}
+
+/** CSV and TSV: every value as PostgreSQL writes it, so an import reads arrays, bytea, json… back */
+const SERVER_TEXT_TYPES = {
+  getTypeParser: (oid: number): ((value: string) => unknown) =>
+    oid === 16 ? (value) => (value === 't' ? 'true' : 'false') : (value) => value
 }
 
 /** json/jsonb parameters go over the wire as JSON text: node-postgres would

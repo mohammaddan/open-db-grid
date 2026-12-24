@@ -22,7 +22,7 @@ export async function streamExport(
   let bytes = 0
   let hasMore = true
 
-  const encode = encoderFor(request.format)
+  const encode = encoderFor(request)
 
   try {
     if (request.format === 'json') {
@@ -57,7 +57,8 @@ export async function streamExport(
   return { rows, bytes, durationMs: Date.now() - startedAt }
 }
 
-function encoderFor(format: ExportRequest['format']) {
+/** CSV and TSV are written so that the app's own import, and PostgreSQL's COPY … CSV, read them back */
+export function encoderFor({ format, options }: Pick<ExportRequest, 'format' | 'options'>) {
   if (format === 'json') {
     return {
       header: (_cols: QueryColumn[]): string => '',
@@ -65,29 +66,29 @@ function encoderFor(format: ExportRequest['format']) {
         JSON.stringify(row, (k, v) => (k === '__rowId' ? undefined : v))
     }
   }
-  const isCsv = format === 'csv'
-  const sep = isCsv ? ',' : '\t'
+  const sep = format === 'csv' ? ',' : '\t'
+  const nullText = options?.nullAs === 'word' ? 'NULL' : ''
 
   return {
     header(cols: QueryColumn[]): string {
       return cols
-        .map((c, i) => (i > 0 ? sep : '') + quote(c.name, isCsv, sep))
+        .map((c, i) => (i > 0 ? sep : '') + quote(c.name, sep))
         .join('') + '\n'
     },
     row(row: Record<string, unknown>, cols: QueryColumn[], _first: boolean): string {
       const parts = cols.map((c, i) => {
         const value = row[c.name]
-        if (value === null || value === undefined) return 'NULL'
-        return quote(formatValue(value), isCsv, sep)
+        if (value === null || value === undefined) return nullText
+        return quote(formatValue(value), sep)
       })
       return parts.join(sep) + '\n'
     }
   }
 }
 
-function quote(value: string, csv: boolean, sep: string): string {
-  if (!csv) return value.includes(sep) || value.includes('\n') ? `"${value.replace(/"/g, '""')}"` : value
-  return /[",\n\r]/.test(value) ? `"${value.replace(/"/g, '""')}"` : value
+/** empty text is "", since an empty cell means NULL; the text NULL is quoted, to differ from the word */
+function quote(value: string, sep: string): string {
+  return value === '' || value === 'NULL' || value.includes(sep) || /["\n\r]/.test(value) ? `"${value.replace(/"/g, '""')}"` : value
 }
 
 function formatValue(value: unknown): string {

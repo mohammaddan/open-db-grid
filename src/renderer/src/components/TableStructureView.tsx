@@ -191,9 +191,7 @@ export function TableStructureView(props: Props): JSX.Element {
         >
           <Shield size={12} />
           <span>Constraints</span>
-          <span className="pill">
-            {(structure?.constraints.length ?? 0) + (structure?.foreignKeys.length ?? 0)}
-          </span>
+          <span className="pill">{structure?.constraints.length ?? 0}</span>
         </button>
         <button
           className={'structure-nav-tab' + (activeSubTab === 'ddl' ? ' active' : '')}

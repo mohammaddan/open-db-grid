@@ -176,6 +176,9 @@ export interface CancelResult {
 // Export
 // ---------------------------------------------------------------------------
 
+/** how CSV and TSV exports write NULL */
+export type ExportNull = 'empty' | 'word'
+
 export type ExportFormat = 'csv' | 'tsv' | 'json'
 
 export interface ExportRequest {
@@ -186,6 +189,8 @@ export interface ExportRequest {
   /** null = all rows decoded from streamed pages */
   options?: {
     includeHeader?: boolean
+    /** CSV and TSV: an empty cell (default) or the word NULL */
+    nullAs?: ExportNull
   }
 }
 

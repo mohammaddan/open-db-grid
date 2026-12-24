@@ -1,3 +1,4 @@
+import type { ExportNull } from './result'
 import { normalizeOverrides, type ShortcutOverrides } from '../keys/shortcuts'
 
 export type ThemeName =
@@ -196,6 +197,8 @@ export interface ResultSettings {
   /** results keep at most this many loaded pages in the grid */
   maxLoadedRows: number
   fetchMoreThreshold: number
+  /** NULL in CSV and TSV exports: an empty cell or the word NULL */
+  exportNull: ExportNull
 }
 
 export interface EditorSettings {
@@ -247,7 +250,7 @@ export const DEFAULT_SETTINGS: AppSettings = {
   theme: 'dark',
   formatting: { indent: '    ', keywordCase: 'upper', linesBetweenQueries: 2 },
   protection: { confirmDangerous: true, blockDestructiveDDL: false },
-  results: { pageSize: 500, maxLoadedRows: 500_000, fetchMoreThreshold: 200 },
+  results: { pageSize: 500, maxLoadedRows: 500_000, fetchMoreThreshold: 200, exportNull: 'empty' },
   editor: { fontSize: 13, tabSize: 4, allowResultEditing: true, oneTransaction: false },
   appearance: { productionTint: 'frame', tintFromTags: true },
   updates: { autoCheck: true },
@@ -328,7 +331,8 @@ export function normalizeSettings(raw: unknown): AppSettings {
       pageSize,
       // never below one page
       maxLoadedRows: Math.max(pageSize, int(res.maxLoadedRows, d.results.maxLoadedRows, SETTINGS_LIMITS.maxLoadedRows)),
-      fetchMoreThreshold: int(res.fetchMoreThreshold, d.results.fetchMoreThreshold, { min: 0, max: 10_000 })
+      fetchMoreThreshold: int(res.fetchMoreThreshold, d.results.fetchMoreThreshold, { min: 0, max: 10_000 }),
+      exportNull: res.exportNull === 'word' ? 'word' : 'empty'
     },
     editor: {
       fontSize: int(ed.fontSize, d.editor.fontSize, SETTINGS_LIMITS.fontSize),

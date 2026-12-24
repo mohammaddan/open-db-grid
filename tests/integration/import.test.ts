@@ -279,4 +279,28 @@ describe.skipIf(!hasPg)('import', () => {
       info: { message: expect.stringMatching(/Column "zz" does not exist/) }
     })
   })
+
+  it('brings exported CSV and TSV back as they were', async () => {
+    const cols = ['id', 't', 'b', 'a', 'ta', 'jb', 'j', 'n', 'f', 'flag', 'at', 'p', 'i']
+    await session.execute('DROP TABLE IF EXISTS exp_src, exp_dst')
+    await session.execute(`CREATE TABLE exp_src (id int PRIMARY KEY, t text, b bytea, a int[], ta text[], jb jsonb, j json, n numeric, f float8,
+      flag boolean, at timestamptz, p point, i interval)`)
+    await session.execute('CREATE TABLE exp_dst (LIKE exp_src)')
+    await session.execute(String.raw`INSERT INTO exp_src VALUES
+      (1, E'a,"b"\n\tc\r\nd\re', '\x00ff22', '{{1,2},{3,4}}', '{x,NULL,"NULL","a\"b,",""}', '"s"', '{"n": 12345678901234567890}', 12345678901234567890.10, 0.1, true, '2024-01-01 00:00:00.123456+00', '(1,2)', '1 mon 2 days 03:00'),
+      (2, '', '', '{}', '{}', 'null', '[]', 'NaN', 'Infinity', false, 'infinity', '(0,0)', '0'),
+      (3, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL),
+      (4, 'NULL', 'NULL', '{NULL}', '{"{}"}', '{"a": "x\"y"}', 'null', 0, -1.5e300, true, '1999-12-31', '(1,2)', '-1 day'),
+      (5, E'"q\\N \\. ', '\x0a', '{1}', '{" "}', '[1, null]', '"z"', 1, 1, true, '1999-12-31', '(1,2)', '1 s')`)
+    for (const [format, delimiter] of [['csv', ','], ['tsv', '\t']] as const) {
+      await session.execute('SELECT * FROM exp_src ORDER BY id', { sessionKey: 'rt' })
+      const filePath = join(dir, 'rt.' + format)
+      await session.exportResult({ connectionId: 'x', sessionId: 'rt', format, filePath })
+      const res = await session.importFile('rt', input({ filePath, totalBytes: 1 }, 'exp_dst', cols, cols, { csv: { ...csv, delimiter } }), 'replace', () => undefined)
+      expect(res.rows).toBe(5)
+      const diff = await session.execute(`SELECT s.id, s::text AS was, d::text AS came FROM exp_src s LEFT JOIN exp_dst d USING (id) WHERE s::text IS DISTINCT FROM d::text`)
+      expect([format, diff.page!.rows]).toEqual([format, []])
+    }
+    await session.execute('DROP TABLE exp_src, exp_dst')
+  })
 })
