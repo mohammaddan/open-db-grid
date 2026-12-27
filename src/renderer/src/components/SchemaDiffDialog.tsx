@@ -6,6 +6,8 @@
 // MySQL has no such transaction, and the script needs session settings that the
 // editor's statements don't share: so here you pick the differences and apply them from the dialog,
 // which reports what ran when a statement fails.
+// SQLite: the same dialog, but everything runs in one transaction. The script can
+// also be opened in the editor.
 
 import { useEffect, useMemo, useRef, useState } from 'react'
 import { AlertTriangle, ArrowLeftRight, CheckCircle2, Code2, Copy, Loader2, Play, X } from 'lucide-react'
@@ -19,6 +21,8 @@ import { copyText } from '@renderer/lib/clipboard'
 import { ENGINE_LABELS, engineOf, supports } from '@renderer/lib/engine'
 import { assessDesign, type PlannedStatement } from '@shared/design/tableDesign'
 import { diffSchemas, migrationScript, planIsEmpty, planMigration, type DiffEntry, type DiffStatus, type ObjectKind } from '@shared/diff/schemaDiff'
+import { foldName } from '@shared/design/sqliteDesign'
+import { diffSqlite, planSqliteMigration, sqliteMigrationScript, type SqliteMigration } from '@shared/diff/sqliteDiff'
 import { diffMysql, mysqlMigrationScript, mysqlSnapshotKey, planMysqlMigration } from '@shared/diff/mysqlDiff'
 import { diffLines } from '@shared/diff/lineDiff'
 import type { SchemaSnapshot } from '@shared/diff/snapshot'
@@ -40,6 +44,8 @@ interface Report {
   failedAt?: number
   /** the one before it was a drop, and what it dropped is back */
   putBack?: boolean
+  /** SQLite: the statements before it were undone too */
+  undone?: boolean
   message: string
 }
 
@@ -68,11 +74,28 @@ export function SchemaDiffDialog(): JSX.Element | null {
   return <DiffBody connectionId={req.connectionId ?? ''} schema={req.schema} />
 }
 
+/** the target's structure as it was compared: applying refuses when it changed */
+const keyOf = (s: SchemaSnapshot): string => s.sqlite?.catalog ?? mysqlSnapshotKey(s)
+const changesIn = (list: PlannedStatement[]): number => list.reduce((n, s) => n + (s.changes ?? 1), 0)
+const plural = (n: number, word: string): string => `${n} ${word}${n === 1 ? '' : 's'}`
+
+const undoneMessage = (why: string, table?: string): string => `${table ? table + ': ' : ''}${why.replace(/\.$/, '')}. Nothing was changed.`
+
+function columnsOf(s: SchemaSnapshot, table: string): string[] {
+  const tables = s.sqlite?.tables ?? s.mysql?.tables.map((t) => t.design) ?? []
+  const name = s.sqlite ? foldName : (x: string): string => x
+  return tables.find((t) => name(t.name) === name(table))?.columns.map((c) => name(c.name)) ?? []
+}
+
 function DiffBody(props: Side): JSX.Element {
   const onClose = useUiStore((s) => s.closeDiff)
   const connections = useConnectionsStore((s) => s.connections)
   const [source, setSource] = useState<Side>(props)
-  const [target, setTarget] = useState<Side>({ connectionId: props.connectionId, schema: '' })
+  const [target, setTarget] = useState<Side>({
+    // one SQLite connection is one file: the other side is another connection
+    connectionId: engineOf(props.connectionId) === 'sqlite' ? '' : props.connectionId,
+    schema: ''
+  })
   const [result, setResult] = useState<Compared | null>(null)
   const [loading, setLoading] = useState(false)
   const [error, setError] = useState<string | null>(null)
@@ -81,7 +104,7 @@ function DiffBody(props: Side): JSX.Element {
   const [filter, setFilter] = useState('')
   const [selected, setSelected] = useState<string | null>(null)
   const [includeDrops, setIncludeDrops] = useState(false)
-  /** MySQL: differences the user left out */
+  /** MySQL and SQLite: differences the user left out */
   const [skip, setSkip] = useState<Set<string>>(new Set())
   const [report, setReport] = useState<Report | null>(null)
   const applyIdRef = useRef<string | null>(null)
@@ -90,14 +113,18 @@ function DiffBody(props: Side): JSX.Element {
   const runRef = useRef(0)
 
   const conn = (id: string): (typeof connections)[number] | undefined => connections.find((c) => c.id === id)
-  const label = (s: Side, snapshot?: SchemaSnapshot): string =>
-    `${conn(s.connectionId)?.name ?? '?'} / ${snapshot && !snapshot.mysql ? snapshot.database + '.' : ''}${s.schema}`
+  const label = (s: Side, snapshot?: SchemaSnapshot): string => {
+    const name = conn(s.connectionId)?.name ?? '?'
+    // a SQLite connection is one file: its schema only matters when others are attached
+    if (engineOf(s.connectionId) === 'sqlite') return s.schema === 'main' ? name : `${name} / ${s.schema}`
+    return `${name} / ${snapshot && !snapshot.mysql ? snapshot.database + '.' : ''}${s.schema}`
+  }
 
-  const same = source.connectionId === target.connectionId && source.schema === target.schema
+  const file = (s: Side): string | undefined => (s.schema === 'main' && engineOf(s.connectionId) === 'sqlite' ? conn(s.connectionId)?.config.database : undefined)
+  const same = (source.connectionId === target.connectionId && source.schema === target.schema) || (!!file(source) && file(source) === file(target))
   const engines = [target, source].map((s) => (s.connectionId ? engineOf(s.connectionId) : null))
   const mixed = !!engines[0] && !!engines[1] && engines[0] !== engines[1]
-  const mysql = (engines[0] ?? engines[1]) === 'mysql'
-  const noun = mysql ? 'database' : 'schema'
+  const noun = (engines[0] ?? engines[1] ?? 'postgresql') === 'postgresql' ? 'schema' : 'database'
   const ready = !!source.connectionId && !!source.schema && !!target.connectionId && !!target.schema && !same && !mixed
 
   const pick = (which: 'source' | 'target', side: Side): void => {
@@ -129,7 +156,7 @@ function DiffBody(props: Side): JSX.Element {
       if (run !== runRef.current) return
       setResult({ source: s, target: t, sourceSide: source, targetSide: target })
       setSelected(null)
-      const there = new Set((t.mysql ? diffMysql(s, t) : []).map((e) => e.key))
+      const there = new Set((t.sqlite ? diffSqlite(s, t) : t.mysql ? diffMysql(s, t) : []).map((e) => e.key))
       setSkip((prev) => new Set([...prev].filter((k) => there.has(k))))
     } catch (err) {
       if (run === runRef.current) setError((err as Error).message)
@@ -153,19 +180,23 @@ function DiffBody(props: Side): JSX.Element {
   }
 
   const isMysql = !!result?.target.mysql
+  const isSqlite = !!result?.target.sqlite
+  /** differences are picked and applied here */
+  const direct = isMysql || isSqlite
   const entries = useMemo(() => {
     if (!result) return []
+    if (result.target.sqlite) return diffSqlite(result.source, result.target)
     return result.target.mysql ? diffMysql(result.source, result.target) : diffSchemas(result.source, result.target)
   }, [result])
   const pgPlan = useMemo(
-    () => (result && !result.target.mysql ? planMigration(result.source, result.target, { includeDrops }) : null),
+    () => (result && !result.target.mysql && !result.target.sqlite ? planMigration(result.source, result.target, { includeDrops }) : null),
     [result, includeDrops]
   )
-  const myPlan = useMemo(
-    () => (result?.target.mysql ? planMysqlMigration(result.source, result.target, { includeDrops, skip }) : null),
-    [result, includeDrops, skip]
-  )
-  const plan = myPlan ?? pgPlan
+  const directPlan = useMemo(() => {
+    if (result?.target.sqlite) return planSqliteMigration(result.source, result.target, { includeDrops, skip })
+    return result?.target.mysql ? planMysqlMigration(result.source, result.target, { includeDrops, skip }) : null
+  }, [result, includeDrops, skip])
+  const plan = directPlan ?? pgPlan
   const counts = useMemo(() => {
     const n: Record<DiffStatus, number> = { changed: 0, added: 0, removed: 0, same: 0 }
     for (const e of entries) n[e.status]++
@@ -175,9 +206,10 @@ function DiffBody(props: Side): JSX.Element {
     if (!result) return ''
     const to = { schema: result.target.schema, label: label(result.targetSide, result.target) }
     const from = { schema: result.source.schema, label: label(result.sourceSide, result.source) }
-    return myPlan ? mysqlMigrationScript(myPlan, to, from) : pgPlan ? migrationScript(pgPlan, to, from) : ''
-  }, [result, myPlan, pgPlan, connections])
-  const planEmpty = myPlan ? myPlan.statements.length === 0 : !pgPlan || planIsEmpty(pgPlan)
+    if (directPlan) return result.target.sqlite ? sqliteMigrationScript(directPlan as SqliteMigration, to, from) : mysqlMigrationScript(directPlan, to, from)
+    return pgPlan ? migrationScript(pgPlan, to, from) : ''
+  }, [result, directPlan, pgPlan, connections])
+  const planEmpty = directPlan ? directPlan.statements.length === 0 : !pgPlan || planIsEmpty(pgPlan)
 
   const needle = filter.trim().toLowerCase()
   const visible = entries.filter((e) => shown.has(e.status) && (!needle || e.name.toLowerCase().includes(needle)))
@@ -188,7 +220,7 @@ function DiffBody(props: Side): JSX.Element {
   const targetReadOnly = useConnectionsStore((s) => s.openInfo[target.connectionId]?.readOnly ?? false) || targetConn?.accessMode === 'read-only'
   const targetTxn = useEditorStore((s) => s.txnState[target.connectionId] === 'open')
 
-  // -- MySQL: pick and apply --------------------------------------------------
+  // -- MySQL and SQLite: pick and apply --------------------------------------------------
   /** a removal is only ever part of the plan when drops are included */
   const pickable = (e: DiffEntry): boolean => e.status !== 'same' && (e.status !== 'removed' || includeDrops)
   const picked = (e: DiffEntry): boolean => pickable(e) && !skip.has(e.key)
@@ -217,10 +249,9 @@ function DiffBody(props: Side): JSX.Element {
       setReport(r)
       void useExplorerStore.getState().refreshLoaded(connectionId)
       useUiStore.getState().bumpDesignVersion()
-      const columns = (s: SchemaSnapshot, table: string): string[] => s.mysql!.tables.find((t) => t.design.name === table)?.design.columns.map((c) => c.name) ?? []
       for (const e of entries.filter((x) => x.kind === 'table' && x.status === 'changed' && picked(x))) {
-        const kept = columns(result.source, e.name)
-        const dropped = includeDrops && columns(result.target, e.name).some((c) => !kept.includes(c))
+        const kept = columnsOf(result.source, e.name)
+        const dropped = includeDrops && columnsOf(result.target, e.name).some((c) => !kept.includes(c))
         useEditorStore.getState().afterTableChanged(connectionId, schema, e.name, e.name, dropped)
       }
       await compare()
@@ -228,14 +259,14 @@ function DiffBody(props: Side): JSX.Element {
     try {
       await window.api.design.apply({
         connectionId, applyId, schema, statements, after: [], lockTimeoutMs: 5000,
-        snapshotKey: mysqlSnapshotKey(result.target)
+        snapshotKey: keyOf(result.target)
       })
       useUiStore.getState().setDesignBusy(false)
-      await settle({ statements, message: `Applied ${statements.length} statement${statements.length === 1 ? '' : 's'} to ${label(result.targetSide)}.` })
+      await settle({ statements, message: `Applied ${isSqlite ? plural(changesIn(statements), 'change') : plural(statements.length, 'statement')} to ${label(result.targetSide)}.` })
     } catch (err) {
       const info = extractApiError(err)
       useUiStore.getState().setDesignBusy(false)
-      const failed: Report = { statements, failedAt: info.statementIndex, putBack: !!info.hint?.startsWith('The old version was put back'), message: [info.message, info.hint].filter(Boolean).join(' ') }
+      const failed: Report = { statements, failedAt: info.statementIndex, undone: isSqlite, putBack: !!info.hint?.startsWith('The old version was put back'), message: isSqlite ? undoneMessage(info.message, statements[info.statementIndex ?? -1]?.table) : [info.message, info.hint].filter(Boolean).join(' ') }
       if (info.code === 'ODG_DESIGN_PARTIAL') await settle(failed)
       else if (info.statementIndex !== undefined) setReport(failed)
       else setError(info.message)
@@ -246,7 +277,7 @@ function DiffBody(props: Side): JSX.Element {
   }
 
   const apply = (): void => {
-    if (!result || !myPlan || myPlan.statements.length === 0 || applying) return
+    if (!result || !directPlan || planEmpty || applying) return
     const { connectionId, schema } = result.targetSide
     const busyTab = useEditorStore
       .getState()
@@ -255,21 +286,23 @@ function DiffBody(props: Side): JSX.Element {
       setError(`Save or discard the unsaved grid changes in "${busyTab.title}" first.`)
       return
     }
-    const statements = myPlan.statements
+    const statements = directPlan.statements
     const production = !!targetConn?.production
     const verdict = assessDesign(
       { statements, after: [], warnings: [], errors: [] },
-      { dialect: 'mysql', readOnly: targetReadOnly, production, protection: useSettingsStore.getState().settings.protection }
+      { dialect: isSqlite ? 'sqlite' : 'mysql', readOnly: targetReadOnly, production, protection: useSettingsStore.getState().settings.protection }
     )
     if (verdict.action === 'block') {
       setError(verdict.reason)
       return
     }
     const flagged = verdict.action === 'confirm' ? verdict.flagged : []
-    const notes = myPlan.byHand.length + myPlan.warnings.length
+    const notes = directPlan.byHand.length + directPlan.warnings.length
     useUiStore.getState().requestConfirm({
-      title: `Run ${statements.length} statement${statements.length === 1 ? '' : 's'} on ${production ? 'production: ' : ''}${label(result.targetSide)}?`,
-      message: 'MySQL commits each statement by itself and cannot undo it. If one fails, the ones before it stay and the rest does not run.' +
+      title: `${isSqlite ? `Apply ${plural(changesIn(statements), 'change')} to` : `Run ${plural(statements.length, 'statement')} on`} ${production ? 'production: ' : ''}${label(result.targetSide)}?`,
+      message: (isSqlite
+          ? 'Everything runs in one transaction. If something fails, or would break a view, trigger or foreign key, nothing is changed.'
+          : 'MySQL commits each statement by itself and cannot undo it. If one fails, the ones before it stay and the rest does not run.') +
         (notes ? `\n\nThe Migration script tab has ${notes} note${notes === 1 ? '' : 's'} about this change.` : ''),
       detail: flagged.map((f) => `${f.reason}\n   ${f.text.replace(/\s+/g, ' ').slice(0, 160)}`).join('\n\n') || undefined,
       confirmLabel: 'Apply',
@@ -347,9 +380,9 @@ function DiffBody(props: Side): JSX.Element {
               </button>
             </div>
 
-            {tab === 'diff' && !!myPlan?.limits.length && (
+            {tab === 'diff' && !!directPlan?.limits.length && (
               <div className="diff-pad">
-                {myPlan.limits.map((l) => (
+                {directPlan.limits.map((l) => (
                   <div key={l} className="import-banner">
                     <AlertTriangle size={14} /> {l}
                   </div>
@@ -387,7 +420,7 @@ function DiffBody(props: Side): JSX.Element {
                     placeholder="Filter by name"
                     aria-label="Filter by name"
                   />
-                  {isMysql && choices.length > 0 && (
+                  {direct && choices.length > 0 && (
                     <label className="diff-all" title="Applies to the differences listed below">
                       <input
                         type="checkbox"
@@ -406,7 +439,7 @@ function DiffBody(props: Side): JSX.Element {
                       <div key={e.key}>
                         {(i === 0 || visible[i - 1].kind !== e.kind) && <div className="diff-kind">{KIND_LABEL[e.kind]}</div>}
                         <div className="diff-line">
-                        {isMysql && e.status !== 'same' && (
+                        {direct && e.status !== 'same' && (
                           <input
                             type="checkbox"
                             aria-label={`Include ${e.kind} ${e.name}`}
@@ -457,7 +490,7 @@ function DiffBody(props: Side): JSX.Element {
                 {targetTxn && (
                   <div className="import-banner">
                     <AlertTriangle size={14} /> A transaction is open on the target connection. Its uncommitted changes are not part of this
-                    comparison. Commit or roll back {isMysql ? 'before you apply this: MySQL cannot change tables inside a transaction' : 'before you run the script, which ends with a COMMIT'}.
+                    comparison. Commit or roll back {isMysql ? 'before you apply this: MySQL cannot change tables inside a transaction' : isSqlite ? 'before you apply this: it needs a transaction of its own' : 'before you run the script, which ends with a COMMIT'}.
                   </div>
                 )}
                 {isMysql && !planEmpty && (
@@ -498,11 +531,11 @@ function DiffBody(props: Side): JSX.Element {
                 <Copy size={13} /> Copy script
               </button>
               {!isMysql && (
-                <button type="button" className="btn primary" onClick={openInEditor} disabled={!differs}>
+                <button type="button" className={'btn' + (direct ? '' : ' primary')} onClick={openInEditor} disabled={!differs || applying}>
                   <Code2 size={13} /> Open in editor
                 </button>
               )}
-              {isMysql &&
+              {direct &&
                 (applying ? (
                   <button type="button" className="btn" onClick={() => applyIdRef.current && void window.api.design.cancel(applyIdRef.current)}>
                     <Loader2 size={13} className="spin" /> Cancel
@@ -521,7 +554,7 @@ function DiffBody(props: Side): JSX.Element {
                           : `${pickedCount} difference${pickedCount === 1 ? '' : 's'} picked`
                     }
                   >
-                    <Play size={13} /> Apply {myPlan!.statements.length} statement{myPlan!.statements.length === 1 ? '' : 's'}…
+                    <Play size={13} /> Apply {isSqlite ? plural(changesIn(directPlan!.statements), 'change') : plural(directPlan!.statements.length, 'statement')}…
                   </button>
                 ))}
             </div>
@@ -544,7 +577,14 @@ function SidePicker({ title, hint, side, disabled, onChange }: { title: string; 
     let live = true
     window.api.explorer
       .children({ connectionId: side.connectionId, parentKey: 'schemas', forceRefresh: true })
-      .then((nodes) => live && setSchemas(nodes.map((n) => n.name)))
+      .then((nodes) => {
+        if (!live) return
+        const names = nodes.map((n) => n.name)
+        const sqlite = engineOf(side.connectionId) === 'sqlite'
+        setSchemas(sqlite ? names.filter((n) => n !== 'temp') : names)
+        // nearly always the only one there is
+        if (sqlite && !side.schema && names.includes('main')) onChange({ connectionId: side.connectionId, schema: 'main' })
+      })
       .catch((err) => live && setError(extractApiError(err).message))
     return () => {
       live = false
@@ -570,11 +610,11 @@ function SidePicker({ title, hint, side, disabled, onChange }: { title: string; 
         </select>
         <select
           value={side.schema}
-          aria-label={`${title} ${conn?.driver === 'mysql' ? 'database' : 'schema'}`}
+          aria-label={`${title} ${conn && conn.driver !== 'postgresql' ? 'database' : 'schema'}`}
           disabled={disabled || !side.connectionId || !schemas}
           onChange={(e) => onChange({ ...side, schema: e.target.value })}
         >
-          <option value="">{side.connectionId && !schemas && !error ? 'Loading…' : conn?.driver === 'mysql' ? 'Database…' : 'Schema…'}</option>
+          <option value="">{side.connectionId && !schemas && !error ? 'Loading…' : conn && conn.driver !== 'postgresql' ? 'Database…' : 'Schema…'}</option>
           {side.schema && !schemas?.includes(side.schema) && <option value={side.schema}>{side.schema}</option>}
           {schemas?.map((s) => (
             <option key={s} value={s}>
@@ -590,10 +630,10 @@ function SidePicker({ title, hint, side, disabled, onChange }: { title: string; 
 
 /** what ran, what failed, what did not run */
 function ReportView({ report, onClose }: { report: Report; onClose: () => void }): JSX.Element {
-  const { statements, failedAt, putBack } = report
+  const { statements, failedAt, putBack, undone } = report
   const failed = failedAt !== undefined
   const state = (i: number): 'ok' | 'failed' | 'back' | 'skipped' =>
-    !failed || i < failedAt - (putBack ? 1 : 0) ? 'ok' : i === failedAt ? 'failed' : i < failedAt ? 'back' : 'skipped'
+    !failed || (!undone && i < failedAt - (putBack ? 1 : 0)) ? 'ok' : i === failedAt ? 'failed' : i < failedAt ? 'back' : 'skipped'
   const text = { ok: 'applied', failed: 'failed', back: 'undone', skipped: 'not run' }
   return (
     <div className="diff-pad">
@@ -603,8 +643,9 @@ function ReportView({ report, onClose }: { report: Report; onClose: () => void }
           {report.message}
           {failed && (
             <ol>
-              {statements.map((s, i) => (
-                <li key={i} className={state(i)}>
+              {/* where all of it was undone, only the one that failed says anything */}
+              {statements.map((s, i) => undone && i !== failedAt ? null : (
+                <li key={i} value={i + 1} className={state(i)}>
                   <b>{text[state(i)]}</b> <code title={s.sql}>{s.sql.replace(/\s+/g, ' ').slice(0, 140)}</code>
                 </li>
               ))}

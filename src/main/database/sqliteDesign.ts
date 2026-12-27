@@ -120,6 +120,8 @@ export async function brokenObjects(c: SqliteConn, schema: string): Promise<Map<
       await c.describe(sql)
     } catch (err) {
       if (!(err instanceof SqliteError)) throw err
+      // a view without a trigger for this kind of write
+      if (/^cannot modify .* because it is a view/s.test(err.message)) return
       out.set(what, err.message)
     }
   }
@@ -158,14 +160,15 @@ export interface KeyProblems {
   invalid: Map<string, string>
 }
 
-/** foreign key problems of the table and of every table that refers to it */
-export async function keyProblems(c: SqliteConn, schema: string, table: string): Promise<KeyProblems> {
+/** foreign key problems of these tables and of every table that refers to one of them */
+export async function keyProblems(c: SqliteConn, schema: string, tables: string[]): Promise<KeyProblems> {
   const out: KeyProblems = { orphans: new Map(), invalid: new Map() }
+  const names = JSON.stringify(tables)
   const children = await sqliteRows<{ name: string }>(
     c,
     `SELECT DISTINCT m.name FROM ${q(schema)}.sqlite_schema m, pragma_foreign_key_list(m.name, ?) f
-      WHERE m.type = 'table' AND (f."table" = ? COLLATE NOCASE OR m.name = ? COLLATE NOCASE)`,
-    [schema, table, table]
+      WHERE m.type = 'table' AND (f."table" COLLATE NOCASE IN (SELECT value FROM json_each(?)) OR m.name COLLATE NOCASE IN (SELECT value FROM json_each(?)))`,
+    [schema, names, names]
   )
   for (const child of children) {
     try {

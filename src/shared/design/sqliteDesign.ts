@@ -14,7 +14,7 @@ import { sqliteAffinity, sqliteNameOf, sqliteTokens, type SqliteToken } from '@s
 import { FK_ACTIONS, withCascadedDrops } from './tableDesign'
 import type { DesignColumn, DesignConstraint, DesignIndex, DesignPlan, FkAction, PlannedStatement, TableDesign } from './tableDesign'
 
-const id = (name: string): string => quoteIdentIn('sqlite', name)
+export const id = (name: string): string => quoteIdentIn('sqlite', name)
 /** SQLite's names ignore the case of ASCII letters only */
 export const foldName = (name: string): string => name.replace(/[A-Z]/g, (c) => c.toLowerCase())
 const same = (a: string, b: string): boolean => foldName(a) === foldName(b)
@@ -43,7 +43,7 @@ interface Clause {
 }
 
 /** one item of the column list, with the comments around it */
-interface Entry {
+export interface Entry {
   /** comments on the lines above it */
   lead: string[]
   text: string
@@ -330,7 +330,7 @@ export function parseSqliteTable(sql: string): ParsedSqliteTable {
 }
 
 /** the columns an expression names */
-function columnsIn(expr: string, columns: string[]): string[] {
+export function columnsIn(expr: string, columns: string[]): string[] {
   const t = sqliteTokens(expr).filter((x) => x.type !== 'comment')
   const used = new Set(
     t
@@ -342,7 +342,7 @@ function columnsIn(expr: string, columns: string[]): string[] {
   return columns.filter((c) => used.has(foldName(c)))
 }
 
-interface Located {
+export interface Located {
   clause: Clause
   /** the column whose definition holds it; undefined for a table constraint */
   inline?: ParsedSqliteColumn
@@ -351,7 +351,7 @@ interface Located {
 }
 
 /** every key and check, in the order their design keys count them */
-function constraintsOf(p: ParsedSqliteTable): Located[] {
+export function constraintsOf(p: ParsedSqliteTable): Located[] {
   const names = p.columns.map((c) => c.name)
   const out: Located[] = []
   for (const col of p.columns) {
@@ -471,7 +471,7 @@ export function sqliteDesignOf(
 // ---------------------------------------------------------------------------
 
 /** where the name (with its database, if given) of a CREATE INDEX / CREATE TRIGGER stands */
-function objectNameAt(sql: string, what: 'INDEX' | 'TRIGGER'): { start: number; last: number; end: number } {
+export function objectNameAt(sql: string, what: 'TABLE' | 'VIEW' | 'INDEX' | 'TRIGGER'): { start: number; last: number; end: number } {
   const t = sqliteTokens(sql).filter((x) => x.type !== 'comment')
   let i = t.findIndex((x) => x.type === 'word' && x.text.toUpperCase() === what) + 1
   if (t[i]?.text.toUpperCase() === 'IF' && t[i + 1]?.text.toUpperCase() === 'NOT') i += 3
@@ -481,7 +481,7 @@ function objectNameAt(sql: string, what: 'INDEX' | 'TRIGGER'): { start: number; 
 }
 
 /** the stored statement again, in the same database (the file keeps it without), with another name if one is given */
-function again(sql: string, what: 'INDEX' | 'TRIGGER', schema: string, name?: string): string {
+export function again(sql: string, what: 'TABLE' | 'VIEW' | 'INDEX' | 'TRIGGER', schema: string, name?: string): string {
   const at = objectNameAt(sql, what)
   return `${sql.slice(0, at.start)}${id(schema)}.${name === undefined ? sql.slice(at.last, at.end) : id(name)}${sql.slice(at.end)}`
 }
@@ -522,7 +522,7 @@ function defaultText(expr: string): string {
 }
 
 /** ALTER TABLE ADD COLUMN takes these; the time of the change or an expression it does not */
-function isConstant(expr: string): boolean {
+export function isConstant(expr: string): boolean {
   const t = sqliteTokens(defaultText(expr))
   return t[0]?.text !== '(' && !/^CURRENT_/i.test(t[0]?.text ?? '')
 }
@@ -562,7 +562,7 @@ function createIndex(i: DesignIndex, schema: string, table: string, colName: (ke
 }
 
 /** the list of a CREATE TABLE, one item per line, comments where they were */
-function listText(entries: Entry[]): string {
+export function listText(entries: Entry[]): string {
   const withBreak = (c: string): string => (c.startsWith('--') ? c + '\n  ' : c + ' ')
   return entries
     .map((e, i) => {
@@ -576,7 +576,7 @@ function listText(entries: Entry[]): string {
 const plainEntry = (text: string): Entry => ({ lead: [], text, tail: [] })
 
 /** adds or takes off AUTOINCREMENT in a primary key as written */
-function withAutoincrement(text: string, ofTable: boolean, on: boolean): string {
+export function withAutoincrement(text: string, ofTable: boolean, on: boolean): string {
   const t = sqliteTokens(text)
   const word = t.find((x) => x.type === 'word' && x.text.toUpperCase() === 'AUTOINCREMENT')
   if (word) return on ? text : text.slice(0, word.start).trimEnd() + text.slice(word.end)
@@ -586,7 +586,33 @@ function withAutoincrement(text: string, ofTable: boolean, on: boolean): string 
   return `${text.slice(0, close.start)} AUTOINCREMENT${text.slice(close.start)}`
 }
 
-const STRICT_TYPES = new Set(['INT', 'INTEGER', 'REAL', 'TEXT', 'BLOB', 'ANY'])
+export const STRICT_TYPES = new Set(['INT', 'INTEGER', 'REAL', 'TEXT', 'BLOB', 'ANY'])
+
+/**
+ * After the new table is made: copy the rows, drop the old table, take its
+ * name. Indexes and triggers went with the old one and are the caller's.
+ */
+export function copyAndSwap(p: { schema: string; table: string; temp: string; into: string[]; from: string[]; carryCounter: boolean }): PlannedStatement[] {
+  const step = (sql: string): PlannedStatement => ({ sql, op: 'rebuild-step', changes: 0 })
+  const temp = `${id(p.schema)}.${id(p.temp)}`
+  const table = `${id(p.schema)}.${id(p.table)}`
+  const seq = `${id(p.schema)}.sqlite_sequence`
+  const text = (name: string): string => `'${name.replace(/'/g, "''")}'`
+  const out: PlannedStatement[] = []
+  // OR ABORT: a key's own ON CONFLICT REPLACE or IGNORE would quietly lose rows here
+  if (p.into.length) out.push({ ...step(`INSERT OR ABORT INTO ${temp} (${p.into.join(', ')})\nSELECT ${p.from.join(', ')} FROM ${table}`), op: 'rebuild-copy' })
+  if (p.carryCounter) {
+    // the counter goes on where it was, past the numbers of deleted rows
+    out.push(step(`DELETE FROM ${seq} WHERE name = ${text(p.temp)}`))
+    out.push(step(`INSERT INTO ${seq} (name, seq) SELECT ${text(p.temp)}, seq FROM ${seq} WHERE name = ${text(p.table)}`))
+  }
+  out.push(step(`DROP TABLE ${table}`))
+  // on: views may name the table that isn't there for a moment
+  out.push(step('PRAGMA legacy_alter_table = ON'))
+  out.push(step(`ALTER TABLE ${temp} RENAME TO ${id(p.table)}`))
+  out.push(step('PRAGMA legacy_alter_table = OFF'))
+  return out
+}
 
 /** renames in an order that never collides; a circle (a↔b) goes through a temporary name */
 function orderRenames(items: Array<{ key: string; from: string; to: string }>, taken: Map<string, string>): Array<{ from: string; to: string }> {
@@ -871,20 +897,7 @@ export function planSqliteDesign(original: TableDesign | null, draftIn: TableDes
         ...(dropped.length ? { dropsData: true } : {})
       }
     ]
-    // OR ABORT: a key's own ON CONFLICT REPLACE or IGNORE would quietly lose rows here
-    if (into.length) steps.push({ ...step(`INSERT OR ABORT INTO ${temp} (${into.join(', ')})\nSELECT ${from.join(', ')} FROM ${table}`), op: 'rebuild-copy' })
-    const seq = `${id(schema)}.sqlite_sequence`
-    const text = (name: string): string => `'${name.replace(/'/g, "''")}'`
-    if (auto && original!.columns.some((c) => c.identity)) {
-      // the counter goes on where it was, past the numbers of deleted rows
-      steps.push(step(`DELETE FROM ${seq} WHERE name = ${text(extras.tempName)}`))
-      steps.push(step(`INSERT INTO ${seq} (name, seq) SELECT ${text(extras.tempName)}, seq FROM ${seq} WHERE name = ${text(oldName)}`))
-    }
-    steps.push(step(`DROP TABLE ${table}`))
-    // on: views may name the table that isn't there for a moment
-    steps.push(step('PRAGMA legacy_alter_table = ON'))
-    steps.push(step(`ALTER TABLE ${temp} RENAME TO ${id(oldName)}`))
-    steps.push(step('PRAGMA legacy_alter_table = OFF'))
+    steps.push(...copyAndSwap({ schema, table: oldName, temp: extras.tempName, into, from, carryCounter: auto && original!.columns.some((c) => c.identity) }))
     for (const i of keptIdx) {
       const name = i.name.trim()
       const asIs = name === i.originalName
@@ -923,9 +936,12 @@ export function planSqliteDesign(original: TableDesign | null, draftIn: TableDes
   }
 }
 
+/** with its semicolon, which a comment at the end must not swallow */
+export const ended = (sql: string): string => (sqliteTokens(sql).at(-1)?.text.startsWith('--') ? `${sql}\n;` : `${sql};`)
+
 /** The whole change as one script, for "Open in editor". */
-export function sqlitePlanAsScript(plan: DesignPlan, inTransaction = false): string {
-  const body = plan.statements.map((s) => s.sql + ';').join('\n\n')
+export function sqlitePlanAsScript(plan: Pick<DesignPlan, 'statements' | 'rebuild'>, inTransaction = false): string {
+  const body = plan.statements.map((s) => ended(s.sql)).join('\n\n')
   if (inTransaction) return `-- joins your open transaction\n\n${body}\n`
   if (!plan.rebuild) return `BEGIN IMMEDIATE;\n\n${body}\n\nCOMMIT;\n`
   return `-- If a statement fails, stop, run ROLLBACK and the last line: the ones between would drop the

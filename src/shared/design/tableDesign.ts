@@ -138,7 +138,7 @@ export interface ApplyDesignRequest {
   statements: PlannedStatement[]
   after: PlannedStatement[]
   lockTimeoutMs: number
-  /** MySQL schema diff: mysqlSnapshotKey of the target that was compared; applying refuses if it changed */
+  /** MySQL and SQLite schema diff: the target's structure as it was compared; applying refuses if it changed */
   snapshotKey?: string
 }
 
@@ -182,6 +182,8 @@ export type DesignOp =
   | 'rebuild-create'
   | 'rebuild-copy'
   | 'rebuild-step'
+  // SQLite schema diff: takes something away that is made again in the same transaction
+  | 'replace'
 
 export interface PlannedStatement {
   sql: string
@@ -192,6 +194,10 @@ export interface PlannedStatement {
   changes?: number
   /** what in a combined statement needs a yes from the user */
   reasons?: string[]
+  /** SQLite schema diff: the table it makes, changes or drops */
+  table?: string
+  /** SQLite schema diff: what that table is called while it is rebuilt */
+  temp?: string
   /** SQLite: a rebuild that leaves a column out */
   dropsData?: boolean
   /** MySQL: settings the server stores with a routine, trigger or event, so they have to be in force */
@@ -669,7 +675,7 @@ const DANGEROUS_OPS: Partial<Record<DesignOp, string>> = {
 function judgedAs(s: PlannedStatement): string {
   if (s.op === 'rebuild-create') return s.dropsData ? 'ALTER TABLE t DROP COLUMN c' : 'ALTER TABLE t ADD c'
   if (s.op === 'rebuild-copy' || s.op === 'rebuild-step') return 'SELECT 1'
-  if (s.op === 'rename-index') return 'ALTER TABLE t ADD c'
+  if (s.op === 'rename-index' || s.op === 'replace') return 'ALTER TABLE t ADD c'
   return s.sql
 }
 

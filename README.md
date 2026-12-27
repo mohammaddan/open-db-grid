@@ -81,6 +81,7 @@ src/
       errors.ts               # PG error → QueryErrorInfo (sqlstate/position/detail/hint)
       ssh.ts                  # ssh2 tunnel
       sqliteDesign.ts         # table designer for SQLite: load, check (planning: shared/design/sqliteDesign.ts)
+      sqliteSnapshot.ts       # schema diff for SQLite: read a file (comparing: shared/diff/sqliteDiff.ts)
       postgresExport.ts       # streaming CSV/TSV/JSON export, all engines
       exportFile.ts           # a file that appears only when complete
       postgresImport.ts       # streaming CSV/JSON import via COPY FROM STDIN
@@ -230,6 +231,19 @@ every database the user can see is listed). Tested against MySQL 8.4; MariaDB is
 ### SQLite
 
 Pick **SQLite** as the engine and **Browse…** to a file; there is no host, user or password.
+
+**Schema diff**: right-click a file's `main` → **Compare with…** and pick the other file's connection. It
+compares tables, indexes, views and triggers. Not counted as differences: comments, spacing, quoting,
+column order, constraint names, and whether a key stands with its column or below the list. Untick what
+you want to leave as it is, then **Apply** the rest or **Open in editor** as a script. Everything runs in one
+transaction: if a statement fails, or a view, trigger or foreign key would break, nothing is changed.
+A simple new column is added in place; any other change to a table, dropping a column too, rebuilds it as the table
+designer does, with the source's own definition. What only the target has (tables, columns, keys, checks,
+indexes, views, triggers) stays unless you tick *Drop what only the target has*. A key or check that the source has in
+another version (the same name, or the same kind on the same columns) is replaced, and the notes say so. Columns keep their
+place and new ones come last. Applying is refused if the
+target's structure changed since the comparison, while a transaction is open, and on read-only connections.
+Virtual tables (full-text search, R-Tree) and definitions the app can't read with certainty are named but not compared.
 A missing file is an error, never silently created: **New file…** makes an empty database, and
 never replaces a file that is there. The SQLite version is the one inside Electron (3.51).
 
@@ -384,7 +398,7 @@ checks foreign keys, views and triggers: if the change would break one, nothing 
 (about as much free disk space as the table), cannot run inside an open transaction, and drops the table's `ANALYZE` statistics.
 Views, virtual tables and definitions the app can't read with certainty are not changed.
 
-**Schema diff** (PostgreSQL; for MySQL see §4): right-click a schema → **Compare with…**, or *Compare Schemas…* in the palette.
+**Schema diff** (PostgreSQL; for MySQL and SQLite see §4): right-click a schema → **Compare with…**, or *Compare Schemas…* in the palette.
 Pick a target (the schema to change) and a source (what it should look like), on one connection or
 two, and see every table, view, materialized view, function, sequence and enum type that differs,
 side by side as SQL. The migration script makes the target match: one transaction in dependency
@@ -453,11 +467,11 @@ Hints in the toolbar, tooltips and command palette always show the keys in effec
 ## 9. Running the tests
 
 ```bash
-npm run test:unit                    # 381 unit tests (no external deps)
+npm run test:unit                    # 384 unit tests (no external deps)
 
 npm run db:up                        # dockerized PostgreSQL 16 on 127.0.0.1:54329
 npm run db:mysql:up                  # dockerized MySQL 8.4 on 127.0.0.1:33069
-npm run test:integration             # 367 tests: 162 PostgreSQL, 95 MySQL, 110 SQLite
+npm run test:integration             # 414 tests: 162 PostgreSQL, 95 MySQL, 157 SQLite
 npm run db:down
 npm run db:mysql:down
 
@@ -486,7 +500,8 @@ junk and new files, read-only, files locked by another program, stopping (a quer
 transaction, halfway through a 300k-row update), paging over mixed types and NULLs, tables without `rowid` or primary key, edits, export,
 import (100k typed rows, error lines, triggers that end the transaction, stopping with and without a transaction), query plans, and the table designer (14 kinds of tables rebuilt
 exactly as they were, child rows, counters, triggers and views kept, refused changes that leave the file as it was, stale
-tables, locks, Stop, open transactions, attached and temporary tables).
+tables, locks, Stop, open transactions, attached and temporary tables), and the schema diff (apply, compare again, find nothing: 22 kinds of change
+and random pairs of files, rows and counters kept, refused changes, full-text tables, attached files).
 
 Headless sanity check (CI): `xvfb-run -a electron scripts/full-app-check.js --no-sandbox` —
 verifies the real main process boots, the IPC bridge is present, and React mounts.
@@ -521,7 +536,7 @@ lists every action with its current keys.
   (table tabs do). MariaDB is untested.
 - MySQL session state (`SET`, user variables, temporary tables) lasts one statement outside a
   transaction; see §4.
-- **Not yet for SQLite** (hidden for SQLite connections): schema diff and Explain Analyze. Encrypted files (SQLCipher), extensions and files over SSH are not supported.
+- **Not yet for SQLite** (hidden for SQLite connections): Explain Analyze. Encrypted files (SQLCipher), extensions and files over SSH are not supported.
 - SQL Server awaits a driver implementation (the interface is ready).
 - SSH tunnels support password + key-file auth (no agent forwarding or 2FA prompts yet).
 - Query cancellation is statement-level; `pg_terminate_backend` is not
@@ -541,12 +556,12 @@ lists every action with its current keys.
 - The table designer covers columns, keys, checks and indexes; partitions, triggers, policies,
   storage options and, except on SQLite, column order are not edited there.
 - The schema diff matches by name, so a renamed table or column shows as one removed and one added.
-  It compares databases of one engine, not MySQL with PostgreSQL. For PostgreSQL it does not compare partitions, row security policies, domains, composite types, aggregates,
+  It compares databases of one engine, not MySQL with PostgreSQL, and never the rows in them. For PostgreSQL it does not compare partitions, row security policies, domains, composite types, aggregates,
   foreign tables, privileges or owners, and needs PostgreSQL 10 or later.
 - Linux builds only (AppImage, .deb); macOS and Windows packages are not published yet.
 - Single-window workspace (no detachable result panes).
 
 ## 12. Recommended next features
 
-1. **SQLite schema diff.**
+1. **"One transaction" for MySQL** scripts that only change data.
 2. **macOS and Windows packages** (signed), using the same auto-update pipeline.

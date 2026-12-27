@@ -20,6 +20,8 @@ import { DatabaseError } from './errors'
 import { exportStopped, streamExport, type ExportHooks } from './postgresExport'
 import { mapResultKind } from './postgresHelpers'
 import { brokenObjects, keyProblems, loadSqliteTableDesign } from './sqliteDesign'
+import { loadSqliteSnapshot, sqliteCatalog } from './sqliteSnapshot'
+import type { SchemaSnapshot } from '@shared/diff/snapshot'
 import { SqliteRowError, importIntoSqlite } from './sqliteImport'
 import type { CopyFileInput } from './postgresImport'
 import { SqliteError, SqliteProcess, SqliteStopped, type SqliteConn } from './SqliteProcess'
@@ -1358,7 +1360,8 @@ export class SqliteDriverSession implements DriverSession {
    * Runs exactly the reviewed statements, all or nothing: in a transaction of
    * their own, or behind a savepoint in the user's. Before anything is saved,
    * the rows are counted and foreign keys, views and triggers are compared
-   * with what they were like before.
+   * with what they were like before. The schema diff runs its statements the
+   * same way, only on several tables, and never inside a transaction.
    */
   async applyTableDesign(req: ApplyDesignRequest): Promise<ApplyDesignResult> {
     if (this.readOnly) throw READ_ONLY('This connection is read-only — changing tables is not allowed.')
@@ -1372,8 +1375,11 @@ export class SqliteDriverSession implements DriverSession {
     this.designs.set(req.applyId, job)
     if (own) this.helpers.add(own)
     const ops = new Set(req.statements.map((s) => s.op))
-    const rebuild = ops.has('rebuild-create')
-    const cancelled = (): DatabaseError => new DatabaseError({ message: 'Cancelled. The table was not changed.', code: 'ODG_DESIGN_CANCELLED' })
+    const diff = req.snapshotKey !== undefined
+    // a DROP TABLE with foreign keys on would delete the rows that refer to it
+    const rebuild = diff || ops.has('rebuild-create')
+    const unchanged = diff ? 'Nothing was changed.' : 'The table was not changed.'
+    const cancelled = (): DatabaseError => new DatabaseError({ message: `Cancelled. ${unchanged}`, code: 'ODG_DESIGN_CANCELLED' })
     const check = (): void => {
       if (job.cancelled) throw cancelled()
     }
@@ -1383,17 +1389,19 @@ export class SqliteDriverSession implements DriverSession {
       const inUserTxn = c.inTxn
       if (rebuild && inUserTxn) {
         throw new DatabaseError({
-          message: 'A transaction is open on this connection. SQLite has to rebuild the table for this change, which it cannot do inside one: commit or roll back first.'
+          message: diff
+            ? 'A transaction is open on this connection. Commit or roll back first.'
+            : 'A transaction is open on this connection. SQLite has to rebuild the table for this change, which it cannot do inside one: commit or roll back first.'
         })
       }
       const pragma = async (name: string): Promise<string> => String((await c.query(`PRAGMA ${name}`)).rows[0]?.[0] ?? '')
       const before = { foreign_keys: await pragma('foreign_keys'), legacy_alter_table: await pragma('legacy_alter_table'), busy_timeout: await pragma('busy_timeout') }
       // SQLite's name for the new table means nothing to the user
-      let tempName = ''
+      const tempNames = new Map(req.statements.flatMap((st) => (st.temp && st.table ? [[st.temp, st.table] as const] : [])))
       const readable = (err: unknown): unknown => {
         if (!(err instanceof SqliteError)) return err
         const info = toSqliteError(err, this.busyWith())
-        if (tempName && req.table) info.message = info.message.split(tempName).join(req.table)
+        for (const [temp, name] of tempNames) info.message = info.message.split(temp).join(name)
         return new DatabaseError(info)
       }
       try {
@@ -1402,11 +1410,11 @@ export class SqliteDriverSession implements DriverSession {
         await c.query('PRAGMA legacy_alter_table = OFF')
         if (rebuild) {
           if ((await pragma(`${quoteIdentIn('sqlite', req.schema)}.journal_mode`)) === 'off') {
-            throw new DatabaseError({ message: 'journal_mode is OFF: a change that fails could not be undone, so the table is not rebuilt. Set another journal_mode first.' })
+            throw new DatabaseError({ message: 'journal_mode is OFF: a change that fails could not be undone, so nothing was changed. Set another journal_mode first.' })
           }
           await c.query('PRAGMA foreign_keys = OFF')
           // still on, dropping the old table would delete the rows that refer to it
-          if ((await pragma('foreign_keys')) !== '0') throw new DatabaseError({ message: 'Foreign keys could not be switched off, so the table was not rebuilt.' })
+          if ((await pragma('foreign_keys')) !== '0') throw new DatabaseError({ message: 'Foreign keys could not be switched off, so nothing was changed.' })
         }
         await c.query(inUserTxn ? 'SAVEPOINT odg_design' : 'BEGIN IMMEDIATE')
         try {
@@ -1421,38 +1429,48 @@ export class SqliteDriverSession implements DriverSession {
               })
             }
             if (!now.editable) throw new DatabaseError({ message: now.reason ?? 'This table cannot be edited here.' })
-            tempName = now.design.sqlite?.tempName ?? ''
+            if (now.design.sqlite) tempNames.set(now.design.sqlite.tempName, req.table)
+          }
+          if (diff) {
+            if ((await sqliteCatalog(c, req.schema)) !== req.snapshotKey) {
+              throw new DatabaseError({ message: 'The target was changed since it was compared. Compare again to see its current state.', code: 'ODG_DESIGN_STALE' })
+            }
+            for (const name of req.schema === 'temp' ? [] : new Set(tempNames.values())) {
+              const lost = (await c.query("SELECT name FROM temp.sqlite_schema WHERE type = 'trigger' AND tbl_name = ? COLLATE NOCASE", { params: [name] })).rows[0]
+              if (lost) throw new DatabaseError({ message: `The temporary trigger ${String(lost[0])} would be lost when ${name} is rebuilt. Drop it first.` })
+            }
           }
           const table = req.table ?? ''
-          const watchKeys = !!table && (rebuild || ops.has('drop-index') || ops.has('add-column'))
-          const watchObjects = !!table && (rebuild || ops.has('drop-column'))
-          const keys = watchKeys ? await keyProblems(c, req.schema, table) : null
+          const touched = diff ? [...new Set(req.statements.flatMap((st) => (st.table ? [st.table] : [])))] : table ? [table] : []
+          const watchKeys = diff || (!!table && (rebuild || ops.has('drop-index') || ops.has('add-column')))
+          const watchObjects = diff || (!!table && (rebuild || ops.has('drop-column')))
+          const keys = watchKeys ? await keyProblems(c, req.schema, touched) : null
           const objects = watchObjects ? await brokenObjects(c, req.schema) : null
           const tables = async (): Promise<string[]> =>
             (await c.query(`SELECT name FROM ${quoteIdentIn('sqlite', req.schema)}.sqlite_schema WHERE type = 'table'`)).rows.map((r) => String(r[0]))
-          const known = ops.has('create-table') ? new Set(await tables()) : null
+          const known = !diff && ops.has('create-table') ? new Set(await tables()) : null
           const verify = async (): Promise<void> => {
             check()
             for (const name of known ? (await tables()).filter((t) => !known.has(t)) : []) {
-              const why = (await keyProblems(c, req.schema, name)).invalid.get(name)
+              const why = (await keyProblems(c, req.schema, [name])).invalid.get(name)
               if (why) throw new DatabaseError({ message: `A foreign key of the new table can't work: ${why}. The columns it refers to must be a primary key or unique. Nothing was created.` })
             }
             if (objects) {
               for (const [what, why] of await brokenObjects(c, req.schema)) {
-                if (objects.get(what) !== why) throw new DatabaseError({ message: `This would break ${what}: ${why}. The table was not changed. Change or drop it first.` })
+                if (objects.get(what) !== why) throw new DatabaseError({ message: `This would break ${what}: ${why}. ${unchanged} ${diff ? 'Leave out the difference that causes it, or include the one it needs.' : 'Change or drop it first.'}` })
               }
             }
             check()
             if (!keys) return
-            const now = await keyProblems(c, req.schema, table)
+            const now = await keyProblems(c, req.schema, touched)
             for (const [child, why] of now.invalid) {
-              if (!keys.invalid.has(child)) throw new DatabaseError({ message: `This would break a foreign key of ${child}: ${why}. The table was not changed.` })
+              if (!keys.invalid.has(child)) throw new DatabaseError({ message: `This would break a foreign key of ${child}: ${why}. ${unchanged}${diff ? ` Leave out ${child}, or include the table it refers to.` : ''}` })
             }
             for (const [link, n] of now.orphans) {
               const old = keys.orphans.get(link) ?? 0
               if (n <= old) continue
               const [child, parent] = link.split(' → ')
-              throw new DatabaseError({ message: `${n - old} row${n - old === 1 ? '' : 's'} of ${child} would refer to a row ${parent} doesn't have. The table was not changed.` })
+              throw new DatabaseError({ message: `${n - old} row${n - old === 1 ? '' : 's'} of ${child} would refer to a row ${parent} doesn't have. ${unchanged}` })
             }
           }
 
@@ -1467,8 +1485,8 @@ export class SqliteDriverSession implements DriverSession {
             try {
               const r = await c.query(st.sql)
               if (st.op === 'rebuild-copy') {
-                const n = Number((await c.query(`SELECT count(*) FROM ${qualifiedName('sqlite', req.schema, table)}`)).rows[0][0])
-                if (r.changes !== n) throw new DatabaseError({ message: `Only ${r.changes} of ${n} rows could be copied. The table was not changed.` })
+                const n = Number((await c.query(`SELECT count(*) FROM ${qualifiedName('sqlite', req.schema, st.table ?? table)}`)).rows[0][0])
+                if (r.changes !== n) throw new DatabaseError({ message: `Only ${r.changes} of ${n} rows${diff ? ` of ${st.table}` : ''} could be copied. ${unchanged}` })
               }
             } catch (err) {
               const e = readable(err)
@@ -1536,11 +1554,27 @@ export class SqliteDriverSession implements DriverSession {
   }
 
   // -------------------------------------------------------------------------
-  // Not for SQLite yet (the UI hides these)
+  // Schema diff
   // -------------------------------------------------------------------------
 
-  async schemaSnapshot(): Promise<never> {
-    throw NOT_AVAILABLE('Schema diff')
+  async schemaSnapshot(schema: string): Promise<SchemaSnapshot> {
+    if (schema === 'temp') throw new DatabaseError({ message: 'Temporary tables are not compared: they go away with the connection.' })
+    const job = (c: SqliteConn): Promise<SchemaSnapshot> => loadSqliteSnapshot(c, this.file, schema)
+    if (schema !== 'main') {
+      // only the session knows an attached file, and it sees its own open transaction
+      if (this.session.inTxn) throw new DatabaseError({ message: 'A transaction is open on this connection. Commit or roll back first, then compare.' })
+      return this.read(job)
+    }
+    // the file as committed, whatever the session is doing
+    this.checkLostTxn()
+    await this.recovering
+    if (this.disposed) throw new DatabaseError({ message: 'The connection is closed.' })
+    const reader = this.readers.find((r) => r.load === 0) ?? (this.readers.length < MAX_READERS ? this.newReader() : this.readers[0])
+    try {
+      return await reader.run(job)
+    } catch (err) {
+      throw this.toError(err)
+    }
   }
 
   async dispose(): Promise<void> {

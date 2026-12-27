@@ -7,6 +7,7 @@
 
 import type { TableDesign } from '../design/tableDesign'
 import type { MysqlSnapshot } from './mysqlDiff'
+import type { SqliteSnapshot } from './sqliteDiff'
 
 export interface SnapshotTrigger {
   name: string
@@ -111,4 +112,6 @@ export interface SchemaSnapshot {
   notCompared: string[]
   /** a MySQL database: everything is in here, and the PostgreSQL lists are empty */
   mysql?: MysqlSnapshot
+  /** a SQLite file: the same */
+  sqlite?: SqliteSnapshot
 }
