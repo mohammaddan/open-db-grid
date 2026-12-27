@@ -3,6 +3,20 @@
 What changed in each version. The release pages on GitHub are filled from this file:
 every version needs its own `## [version] - date` section before it is tagged.
 
+## [0.32.0] - 2026-12-28
+
+### Added
+- **Schema diff for SQLite:** compare two files (tables, indexes, views and triggers), pick the differences and apply them, or open them as a script.
+- Everything is applied in one transaction. If a statement fails, or a view, trigger or foreign key would break, the file stays as it was.
+- What only the target has is kept unless you choose to drop it. Existing columns keep their place.
+
+### Fixed
+- The table designer's script for SQLite could lose a semicolon after an index that ends in a comment.
+
+### Good to know
+- Except for simple new columns, a changed table is rebuilt: that needs about as much free disk space as the table and can't run inside an open transaction.
+- Full-text and other virtual tables are named, but not compared.
+
 ## [0.31.0] - 2026-12-25
 
 ### Added
