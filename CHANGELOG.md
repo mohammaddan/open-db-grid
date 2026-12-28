@@ -3,6 +3,20 @@
 What changed in each version. The release pages on GitHub are filled from this file:
 every version needs its own `## [version] - date` section before it is tagged.
 
+## [0.36.0] - 2026-12-29
+
+### Added
+- **Update existing rows on import:** **Import Data…** can now update rows that are in the table already and add the new ones, or skip the ones that exist. Works with CSV, TSV and JSON files on PostgreSQL, MySQL and SQLite.
+- You choose the primary key or a unique key that says which row is which. Only the columns you import change, and rows that are not in the file stay as they are.
+- An empty cell overwrites the old value unless you tick **NULL in the file keeps the old value**.
+- The summary counts rows added, updated, already the same and skipped.
+- A row without a key, or the same key twice in the file, stops the import and names the lines. A failed row or Stop changes nothing.
+
+### Good to know
+- The table needs a primary key or a unique key on whole columns.
+- PostgreSQL needs the `TEMP` privilege and MySQL `CREATE TEMPORARY TABLES`. MySQL tables without transactions (MyISAM) are refused.
+- Two rows that swap a unique value, such as each taking the other's email, are refused as a duplicate.
+
 ## [0.35.0] - 2026-12-29
 
 ### Added
