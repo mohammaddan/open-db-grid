@@ -65,6 +65,7 @@ import {
   foreignKeysForRelations
 } from './metadata'
 import { exportStopped, streamExport, type ExportHooks } from './postgresExport'
+import { refusedInOpenTransaction, type TableReader, type TableReadRequest } from './exportTables'
 import { cancelRunningQuery } from './postgresCancel'
 import { copyFileIntoTable, type CopyFileInput } from './postgresImport'
 import { loadTableDesign } from './postgresDesign'
@@ -951,6 +952,96 @@ export class PostgresDriverSession implements DriverSession {
       await cancelling
       if (declared) await client.query(`CLOSE "${cursor}"`).catch(() => undefined)
       done()
+    }
+  }
+
+  /**
+   * Several tables from one snapshot, on a connection of its own. The tables
+   * are locked against TRUNCATE and changes of structure before the snapshot
+   * is taken, as pg_dump does: a table emptied after it would read as empty.
+   */
+  async readTables(req: TableReadRequest, use: (reader: TableReader) => Promise<void>): Promise<void> {
+    if (this.txnLease || this.beginning) throw refusedInOpenTransaction()
+    const { schema, signal } = req
+    const lease = await this.takePooled()
+    const client = lease.client
+    let cancelling: Promise<unknown> | undefined
+    const stop = (): void => {
+      cancelling = this.cancelOn(client).catch(() => undefined)
+    }
+    let broken = false
+    /** ends a savepoint; what was locked before it stays locked */
+    const undo = async (): Promise<void> => {
+      await client.query('ROLLBACK TO SAVEPOINT odg_table; RELEASE SAVEPOINT odg_table').catch(() => (broken = true))
+    }
+    signal?.addEventListener('abort', stop, { once: true })
+    try {
+      if (signal?.aborted) throw exportStopped()
+      // before BEGIN: a query inside would already take the snapshot
+      const views = await client.query<{ name: string }>(
+        `SELECT c.relname AS name FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace
+          WHERE n.nspname = $1 AND c.relkind IN ('v', 'm')`,
+        [schema]
+      )
+      const unlockable = new Set(views.rows.map((r) => r.name))
+      await client.query(`BEGIN ISOLATION LEVEL REPEATABLE READ READ ONLY; SET LOCAL lock_timeout = '${EXPORT_LOCK_WAIT_S}s'`)
+      const refused = new Map<string, unknown>()
+      for (const table of req.tables) {
+        if (unlockable.has(table)) continue
+        if (signal?.aborted) throw exportStopped()
+        try {
+          await client.query(
+            `SAVEPOINT odg_table; LOCK TABLE ${quoteIdent(schema)}.${quoteIdent(table)} IN ACCESS SHARE MODE; RELEASE SAVEPOINT odg_table`
+          )
+        } catch (err) {
+          if ((err as { code?: string }).code !== '55P03') refused.set(table, err)
+          else {
+            refused.set(
+              table,
+              new DatabaseError({ message: `Another session has this table locked. Waited ${EXPORT_LOCK_WAIT_S} seconds for it.`, code: '55P03' })
+            )
+          }
+          await undo()
+          if (broken) throw err
+        }
+      }
+      // the moment every table is read at
+      await client.query('SELECT 1')
+      const driver = this
+      await use({
+        loose: [],
+        get broken() {
+          return broken || driver.disposed
+        },
+        read: async (table, consume) => {
+          if (refused.has(table)) throw refused.get(table)
+          try {
+            await client.query('SAVEPOINT odg_table')
+            const { key } = await this.tableKey(client, schema, table)
+            const order = key.length ? `\nORDER BY ${orderByClause(orderTerms(key, null, true))}` : ''
+            const cursor = `exp_${randomUUID().replace(/-/g, '')}`
+            await client.query(`DECLARE "${cursor}" NO SCROLL CURSOR FOR ${buildBrowseSql(schema, table)}${order}`)
+            return await consume({
+              columns: [],
+              fetchNextPage: async (max) => {
+                const text = `FETCH FORWARD ${max} FROM "${cursor}"`
+                return this.exportPage(await client.query(req.text ? { text, types: SERVER_TEXT_TYPES } : text), max)
+              }
+            })
+          } finally {
+            // also closes the cursor
+            if (!signal?.aborted) await undo()
+          }
+        }
+      })
+    } catch (err) {
+      throw signal?.aborted ? exportStopped() : err
+    } finally {
+      signal?.removeEventListener('abort', stop)
+      if (cancelling) {
+        await cancelling
+        lease.release(true)
+      } else await this.rollbackAndRelease(lease)
     }
   }
 
@@ -2184,6 +2275,9 @@ const RAW_TEMPORAL_TYPES = {
 }
 
 /** CSV and TSV: every value as PostgreSQL writes it, so an import reads arrays, bytea, json… back */
+/** how long an export of several tables waits for one that is locked */
+const EXPORT_LOCK_WAIT_S = 5
+
 const SERVER_TEXT_TYPES = {
   getTypeParser: (oid: number): ((value: string) => unknown) =>
     oid === 16 ? (value) => (value === 't' ? 'true' : 'false') : (value) => value

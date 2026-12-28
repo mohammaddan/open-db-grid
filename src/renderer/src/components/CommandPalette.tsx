@@ -15,6 +15,7 @@ import {
   HelpCircle,
   X,
   Database,
+  Download,
   Eye,
   Bookmark,
   ShieldCheck,
@@ -54,6 +55,7 @@ const PALETTE_ACTIONS: ActionId[] = [
   'editTable',
   'newTable',
   'compareSchemas',
+  'exportTables',
   'openPlan',
   'settings'
 ]
@@ -90,6 +92,7 @@ const ACTION_ICONS: Record<string, ReactNode> = {
   editTable: <Pencil size={14} />,
   newTable: <TableProperties size={14} />,
   compareSchemas: <GitCompare size={14} />,
+  exportTables: <Download size={14} />,
   openPlan: <GitFork size={14} />,
   palette: <Terminal size={14} />,
   searchConnections: <Search size={14} />

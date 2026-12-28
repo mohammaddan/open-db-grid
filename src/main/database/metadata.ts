@@ -265,8 +265,12 @@ async function queryRels(
   kinds: string[],
   kind: 'table' | 'view' | 'matview'
 ): Promise<ExplorerNode[]> {
-  const r = await q.query<{ name: string; comment: string | null }>(
-    `SELECT c.relname AS name, obj_description(c.oid) AS comment
+  const r = await q.query<{ name: string; comment: string | null; partOf: string | null }>(
+    `SELECT c.relname AS name, obj_description(c.oid) AS comment,
+            CASE WHEN c.relispartition THEN
+              (SELECT p.relname FROM pg_inherits i JOIN pg_class p ON p.oid = i.inhparent
+                WHERE i.inhrelid = c.oid AND p.relnamespace = c.relnamespace LIMIT 1)
+            END AS "partOf"
        FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace
       WHERE n.nspname = $1 AND c.relkind = ANY($2::"char"[])
       ORDER BY c.relname`,
@@ -277,7 +281,7 @@ async function queryRels(
   return r.rows.map((row) =>
     node(kind as ExplorerNode['kind'], row.name, `${ck}:${schema}:${row.name}`, true, {
       comment: row.comment ?? undefined,
-      meta: { schema, table: row.name }
+      meta: { schema, table: row.name, ...(row.partOf ? { partOf: row.partOf } : {}) }
     })
   )
 }

@@ -1,7 +1,7 @@
 // Electron main entry point. Bootstraps the app store, credential store,
 // services, IPC, and the application window.
 
-import { app, BrowserWindow, shell } from 'electron'
+import { app, BrowserWindow, clipboard, shell } from 'electron'
 import { join } from 'node:path'
 import { existsSync } from 'node:fs'
 import { JsonStore, storeFilePath } from '@main/persistence/Store'
@@ -107,9 +107,18 @@ async function bootstrap(): Promise<void> {
 
   const connections = new ConnectionService(store, credentials)
   const history = new HistoryService(store, connections)
-  const queries = new QueryService(connections, history, (progress) => {
-    for (const w of BrowserWindow.getAllWindows()) w.webContents.send(IPC.exportProgress, progress)
-  })
+  const queries = new QueryService(
+    connections,
+    history,
+    (progress) => {
+      for (const w of BrowserWindow.getAllWindows()) w.webContents.send(IPC.exportProgress, progress)
+    },
+    // here, not in the window: a page may only write to the clipboard while it has the focus
+    (text) => clipboard.writeText(text),
+    (progress) => {
+      for (const w of BrowserWindow.getAllWindows()) w.webContents.send(IPC.exportTablesProgress, progress)
+    }
+  )
   const explorer = new ExplorerService(connections)
   const transactions = new TransactionService(connections)
   const saved = new SavedQueriesService(store)

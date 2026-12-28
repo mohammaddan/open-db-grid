@@ -38,6 +38,7 @@ export type EditorTabKind = 'query' | 'browse'
 export interface RunningExport {
   id: string
   format: ExportFormat
+  to: 'file' | 'clipboard'
   /** written so far */
   rows: number
   total?: number
@@ -167,7 +168,7 @@ interface EditorState {
   /** opens a pasted EXPLAIN output (text or JSON) in a new tab; returns an error message */
   openPlanTab: (text: string) => string | null
   /** scope: for table tabs, the page shown or every row */
-  exportResult: (tabId: string, format: ExportFormat, scope?: 'page' | 'all') => Promise<void>
+  exportResult: (tabId: string, format: ExportFormat, scope?: 'page' | 'all', to?: 'file' | 'clipboard') => Promise<void>
   cancelExport: (tabId: string) => Promise<void>
   applyEdit: (
     tabId: string,
@@ -930,7 +931,7 @@ async cancelRun(tabId) {
     }
   },
 
-  async exportResult(tabId, format, scope) {
+  async exportResult(tabId, format, scope, to = 'file') {
     const tab = get().tabs.find((t) => t.id === tabId)
     const sessionId = tab?.result?.sessionId
     if (!tab?.connectionId || !sessionId || tab.exporting) return
@@ -943,12 +944,14 @@ async cancelRun(tabId) {
     const estimated = whole && Boolean(tab.result?.totalRowsEstimated ?? tab.result?.page?.totalRowsEstimated)
     const conn = useConnectionsStore.getState().connections.find((c) => c.id === tab.connectionId)
     const name = (table ?? conn?.name ?? 'export').replace(/[\\/:*?"<>|\s]+/g, '_') + '-' + Date.now() + '.' + format
-    const filePath = await window.api.dialog.chooseExportFile(name)
-    if (!filePath) return
+    const filePath = to === 'file' ? await window.api.dialog.chooseExportFile(name) : ''
+    if (filePath === null) return
+    // the save dialog doesn't keep the buttons from starting another one
+    if (get().tabs.find((t) => t.id === tabId)?.exporting) return
     const exportId = crypto.randomUUID()
     const setExporting = (change: (e: RunningExport | undefined) => RunningExport | undefined): void =>
       set((s) => ({ tabs: s.tabs.map((t) => (t.id === tabId ? { ...t, exporting: change(t.exporting) } : t)) }))
-    setExporting(() => ({ id: exportId, format, rows: 0, total, estimated }))
+    setExporting(() => ({ id: exportId, format, to, rows: 0, total, estimated }))
     const off = window.api.query.onExportProgress((p) => {
       if (p.exportId === exportId) setExporting((e) => e && { ...e, rows: p.rows })
     })
@@ -959,6 +962,7 @@ async cancelRun(tabId) {
         sessionId,
         format,
         filePath,
+        to,
         exportId,
         scope: table === undefined ? undefined : (scope ?? 'page'),
         options: { nullAs: useSettingsStore.getState().settings.results.exportNull }
@@ -979,10 +983,13 @@ async cancelRun(tabId) {
       if (res.missingRows) {
         toast(
           'error',
-          `The file is incomplete: it has the first ${rows}, ${res.missingRows.toLocaleString()} are missing. ` +
+          `${to === 'file' ? 'The file' : 'The copy on the clipboard'} is incomplete: it has the first ${rows}, ${res.missingRows.toLocaleString()} are missing. ` +
             'Inside a transaction a query result is held in memory up to that size. Run the query again after Commit or Rollback, or export from a table tab.'
         )
-      } else toast('success', [`Exported ${what} (${format.toUpperCase()}).`, ...notes].join(' '))
+      } else toast('success', [
+        to === 'file' ? `Exported ${what} (${format.toUpperCase()}).` : `Copied to the clipboard (${format.toUpperCase()}): ${what}.`,
+        ...notes
+      ].join(' '))
     } catch (err) {
       const e = extractApiError(err)
       toast(e.code === 'ODG_EXPORT_CANCELLED' ? 'info' : 'error', e.message)

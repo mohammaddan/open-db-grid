@@ -4,6 +4,7 @@ import { join } from 'node:path'
 import { describe, expect, it } from 'vitest'
 import { adminConnection, connectMysql, mysqlAvailable } from './mysqlHelpers'
 import { BIG_ROWS, exportCases } from './exportCases'
+import { ET_ROWS, exportTablesCases } from './exportTablesCases'
 
 const hasMysql = await mysqlAvailable()
 const admin = async (statements: string[]): Promise<void> => {
@@ -38,4 +39,37 @@ describe.skipIf(!hasMysql)('export (MySQL)', () => {
     await admin(['SET SESSION lock_wait_timeout = 5; ALTER TABLE exp_big ADD COLUMN later INT'])
     expect(Date.now() - at).toBeLessThan(4000)
   })
+})
+
+describe.skipIf(!hasMysql)('export of several tables (MySQL)', () => {
+  const t = exportTablesCases({ schema: 'odg_test', connect: () => connectMysql(), admin, quote: (n) => `\`${n}\`` })
+
+  it('says that a table was emptied under it instead of writing an empty file', async () => {
+    const at = t.folder()
+    const res = await t.run(['et_a', 'et_c'], at, {}, {}, t.before('et_c', () => admin(['TRUNCATE et_c'])))
+    expect(res.saved.map((s) => s.table)).toEqual(['et_a'])
+    expect(res.failed.map((f) => f.table)).toEqual(['et_c'])
+  })
+
+  it('lets go of each table when its file is done', async () => {
+    const res = await t.run(['et_a', 'et_none'], t.folder(), {}, {}, t.before('et_none', () =>
+      admin(['SET SESSION lock_wait_timeout = 3', 'ALTER TABLE et_a ADD COLUMN later INT'])
+    ))
+    expect(res.saved.map((s) => s.rows)).toEqual([ET_ROWS, 0])
+  })
+
+  it('names the tables that have no snapshots, and one that is locked', async () => {
+    await admin(['DROP TABLE IF EXISTS et_isam', 'CREATE TABLE et_isam (id INT PRIMARY KEY) ENGINE=MyISAM', 'INSERT INTO et_isam VALUES (1)'])
+    const holder = await adminConnection()
+    await holder.query('LOCK TABLES et_b WRITE')
+    try {
+      const res = await t.run(['et_isam', 'et_b', 'et_none'], t.folder())
+      expect(res.notSameMoment).toEqual(['et_isam'])
+      expect(res.saved.map((s) => s.table)).toEqual(['et_isam', 'et_none'])
+      expect(res.failed).toEqual([{ table: 'et_b', message: expect.stringContaining('locked') }])
+    } finally {
+      await holder.end()
+      await admin(['DROP TABLE et_isam'])
+    }
+  }, 20_000)
 })

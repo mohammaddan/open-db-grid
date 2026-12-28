@@ -44,6 +44,11 @@ export interface DiffDialogRequest {
   schema: string
 }
 
+export interface ExportTablesDialogRequest {
+  connectionId: string
+  schema: string
+}
+
 interface UiState {
   paletteOpen: boolean
   historyOpen: boolean
@@ -60,6 +65,9 @@ interface UiState {
   /** bumped after the designer changed a table, so structure views reload */
   designVersion: number
   diffDialog: DiffDialogRequest | null
+  exportDialog: ExportTablesDialogRequest | null
+  /** tables are being exported: the dialog must stay open */
+  exportBusy: boolean
   confirm: ConfirmRequest | null
   prompt: PromptRequest | null
   toasts: Toast[]
@@ -85,6 +93,9 @@ interface UiState {
   bumpDesignVersion: () => void
   openDiff: (req: DiffDialogRequest) => void
   closeDiff: () => void
+  openExportTables: (req: ExportTablesDialogRequest) => void
+  closeExportTables: () => void
+  setExportBusy: (busy: boolean) => void
   requestConfirm: (req: ConfirmRequest) => void
   dismissConfirm: () => void
   requestPrompt: (req: PromptRequest) => void
@@ -114,6 +125,8 @@ export const useUiStore = create<UiState>((set) => ({
   designDirty: false,
   designVersion: 0,
   diffDialog: null,
+  exportDialog: null,
+  exportBusy: false,
   confirm: null,
   prompt: null,
   toasts: [],
@@ -159,6 +172,10 @@ export const useUiStore = create<UiState>((set) => ({
   },
   // MySQL applies from the dialog, with the designer's machinery
   closeDiff: () => set((s) => (s.designBusy ? {} : { diffDialog: null })),
+  // one that runs keeps its dialog: progress and Stop are in it
+  openExportTables: (req) => set((s) => (s.exportBusy ? { paletteOpen: false } : { exportDialog: req, paletteOpen: false })),
+  closeExportTables: () => set((s) => (s.exportBusy ? {} : { exportDialog: null })),
+  setExportBusy: (busy) => set({ exportBusy: busy }),
   requestConfirm: (req) => set({ confirm: req }),
   dismissConfirm: () => set({ confirm: null }),
   requestPrompt: (req) => set({ prompt: req }),

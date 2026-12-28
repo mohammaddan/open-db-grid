@@ -191,7 +191,10 @@ export interface ExportRequest {
   connectionId: string
   sessionId: string
   format: ExportFormat
+  /** not used for the clipboard */
   filePath: string
+  /** a file (default), or the clipboard */
+  to?: 'file' | 'clipboard'
   /** caller-chosen id: progress events and Stop refer to it */
   exportId?: string
   /** a table tab's result: the page it shows (default), or every row with its filters and sort */
@@ -217,6 +220,41 @@ export interface ExportResult {
 export interface ExportProgress {
   exportId: string
   rows: number
+}
+
+/** several tables of one schema, a file each, all as of the same moment */
+export interface ExportTablesRequest {
+  exportId: string
+  connectionId: string
+  schema: string
+  tables: string[]
+  format: ExportFormat
+  folder: string
+  /** files the user agreed to replace; any other one in the way is reported, and nothing is written */
+  replace?: string[]
+  options?: ExportRequest['options']
+}
+
+export interface ExportTablesProgress {
+  exportId: string
+  table: string
+  rows: number
+  state: 'reading' | 'saved' | 'failed'
+}
+
+export interface ExportTablesResult {
+  /** not empty: nothing was exported, these files are there already */
+  conflicts: string[]
+  saved: Array<{ table: string; file: string; rows: number; bytes: number }>
+  failed: Array<{ table: string; message: string }>
+  /** Stop, or the reason below, came before their turn (or in the middle of it) */
+  notRun: string[]
+  stopped: boolean
+  /** why the rest was not tried */
+  reason?: string
+  /** tables whose storage engine has no snapshots, so they may be newer than the others */
+  notSameMoment: string[]
+  durationMs: number
 }
 
 export interface ExplainResult {

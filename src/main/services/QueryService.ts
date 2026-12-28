@@ -11,6 +11,9 @@ import type {
   ExportRequest,
   ExportResult,
   ExportProgress,
+  ExportTablesProgress,
+  ExportTablesRequest,
+  ExportTablesResult,
   QueryErrorInfo
 } from '@shared/models/result'
 import type { SafeEditPlan, RowChanges, SaveEditsResult } from '@shared/models/explorer'
@@ -22,6 +25,8 @@ import { ConnectionService } from './ConnectionService'
 import { HistoryService } from './HistoryService'
 import { DatabaseError, toQueryErrorInfo } from '@main/database/errors'
 import { dialectOfEngine } from '@shared/sql/dialect'
+import { openClipboard } from '@main/database/exportClipboard'
+import { exportTables } from '@main/database/exportTables'
 
 export class QueryService {
   /** running exports, for Stop */
@@ -30,7 +35,11 @@ export class QueryService {
   constructor(
     private readonly connections: ConnectionService,
     private readonly history: HistoryService,
-    private readonly onExportProgress: (p: ExportProgress) => void = () => undefined
+    private readonly onExportProgress: (p: ExportProgress) => void = () => undefined,
+    private readonly putOnClipboard: (text: string) => void = () => {
+      throw new DatabaseError({ message: 'The clipboard is not available.' })
+    },
+    private readonly onTablesProgress: (p: ExportTablesProgress) => void = () => undefined
   ) {}
 
   async execute(req: ExecuteRequest): Promise<ExecuteResult> {
@@ -178,10 +187,31 @@ export class QueryService {
         signal: stop.signal,
         onProgress: (rows) => {
           if (id) this.onExportProgress({ exportId: id, rows })
-        }
+        },
+        ...(req.to === 'clipboard' ? { openFile: async () => openClipboard(this.putOnClipboard) } : {})
       })
+    } catch (err) {
+      if (req.to === 'clipboard' && stop.signal.aborted && err instanceof DatabaseError && err.info.code === 'ODG_EXPORT_CANCELLED') {
+        throw new DatabaseError({ ...err.info, message: 'Stopped. The clipboard was not changed.' })
+      }
+      throw err
     } finally {
       if (id) this.exports.delete(id)
+    }
+  }
+
+  /** one file per table; Stop is cancelExport with the same id */
+  async exportTables(req: ExportTablesRequest): Promise<ExportTablesResult> {
+    const stop = new AbortController()
+    this.exports.set(req.exportId, stop)
+    try {
+      const s = await this.connections.ensureSession(req.connectionId)
+      return await exportTables((r, use) => s.readTables(r, use), req, {
+        signal: stop.signal,
+        onProgress: (p) => this.onTablesProgress({ exportId: req.exportId, ...p })
+      })
+    } finally {
+      this.exports.delete(req.exportId)
     }
   }
 

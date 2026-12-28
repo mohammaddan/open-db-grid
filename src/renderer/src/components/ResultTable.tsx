@@ -55,7 +55,7 @@ import {
 } from './CellEditor'
 import { useSettingsStore } from '@renderer/state/settings'
 import { LoadingOverlay } from './LoadingOverlay'
-import { ContextMenuView, useContextMenu } from './ContextMenu'
+import { ContextMenuView, useContextMenu, type ContextMenuItem } from './ContextMenu'
 import { describeOutcome } from '@shared/sql/scriptTransaction'
 
 interface Props {
@@ -72,7 +72,7 @@ interface Props {
   onSaveEdits: () => void
   onDiscardEdits: () => void
   /** scope: only for table tabs */
-  onExport: (format: 'csv' | 'json' | 'tsv', scope?: 'page' | 'all') => void
+  onExport: (format: 'csv' | 'json' | 'tsv', scope?: 'page' | 'all', to?: 'file' | 'clipboard') => void
 }
 
 interface ValueViewer {
@@ -581,19 +581,32 @@ export function ResultTable(props: Props): JSX.Element {
   const onePage = tab.kind !== 'browse' || (tab.pageNumber === 1 && !tab.hasMore)
 
   function startExport(e: React.MouseEvent<HTMLButtonElement>, format: 'csv' | 'json' | 'tsv'): void {
-    if (onePage) return props.onExport(format, tab.kind === 'browse' ? 'all' : undefined)
     const at = e.currentTarget.getBoundingClientRect()
     const count = (n: string): string => ` (${n})`
     const filtered = tab.appliedFilters.some((f) => f.enabled)
+    const all = (filtered ? 'all rows matching the filters' : 'all rows') + (totalRows !== undefined ? count(totalText(totalRows)) : '')
+    const thisPage = 'this page only' + count((page?.rows.length ?? 0).toLocaleString())
+    const items = (to: 'file' | 'clipboard', what: string): ContextMenuItem[] => {
+      const icon = to === 'file' ? <Download size={12} /> : <Copy size={12} />
+      const more = to === 'file' ? '…' : ''
+      if (onePage) {
+        return [
+          {
+            label: what + more,
+            icon,
+            separatorBefore: to === 'clipboard',
+            action: () => props.onExport(format, tab.kind === 'browse' ? 'all' : undefined, to)
+          }
+        ]
+      }
+      return [
+        { label: `${what}: ${all}${more}`, icon, separatorBefore: to === 'clipboard', action: () => props.onExport(format, 'all', to) },
+        { label: `${what}: ${thisPage}${more}`, icon, action: () => props.onExport(format, 'page', to) }
+      ]
+    }
     exportMenu.open(
       e,
-      [
-        {
-          label: (filtered ? 'All rows matching the filters' : 'All rows') + (totalRows !== undefined ? count(totalText(totalRows)) : ''),
-          action: () => props.onExport(format, 'all')
-        },
-        { label: 'This page only' + count((page?.rows.length ?? 0).toLocaleString()), action: () => props.onExport(format, 'page') }
-      ],
+      [...items('file', 'Save to file'), ...items('clipboard', 'Copy to clipboard')],
       { x: at.left, y: at.bottom + 4 }
     )
   }
@@ -738,8 +751,8 @@ export function ResultTable(props: Props): JSX.Element {
             <span className="result-meta export-progress">
               <Loader2 size={12} className="spin" />{' '}
               {tab.exporting.stopping
-                ? 'Stopping export…'
-                : `Exporting ${tab.exporting.format.toUpperCase()}: ${tab.exporting.rows.toLocaleString()}` +
+                ? 'Stopping…'
+                : `${tab.exporting.to === 'clipboard' ? 'Copying' : 'Exporting'} ${tab.exporting.format.toUpperCase()}: ${tab.exporting.rows.toLocaleString()}` +
                   (tab.exporting.total !== undefined ? ` of ${tab.exporting.estimated ? '≈ ' : ''}${tab.exporting.total.toLocaleString()}` : '') +
                   ' rows'}
             </span>
@@ -747,7 +760,7 @@ export function ResultTable(props: Props): JSX.Element {
               className="btn"
               onClick={() => void cancelExport(tab.id)}
               disabled={tab.exporting.stopping}
-              title="Stop the export; no file is saved"
+              title={tab.exporting.to === 'clipboard' ? 'Stop; the clipboard keeps what it has' : 'Stop the export; no file is saved'}
             >
               <X size={12} /> Stop
             </button>
@@ -759,8 +772,8 @@ export function ResultTable(props: Props): JSX.Element {
               className="btn"
               onClick={(e) => startExport(e, format)}
               disabled={!tab.result?.sessionId}
-              title={`Export ${format.toUpperCase()}`}
-              aria-haspopup={onePage ? undefined : 'menu'}
+              title={`Export as ${format.toUpperCase()}: save to a file or copy to the clipboard`}
+              aria-haspopup="menu"
             >
               <Download size={12} /> {format.toUpperCase()}
             </button>

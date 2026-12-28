@@ -43,6 +43,13 @@ function useConnectionsSelection(): string | null {
   return useConnectionsStore.getState().selectedId
 }
 
+/** MySQL has no "public": the connection's own database, if it names one */
+function defaultSchema(connectionId: string): string | undefined {
+  const dialect = dialectOf(connectionId)
+  if (dialect === 'mysql') return useConnectionsStore.getState().connections.find((c) => c.id === connectionId)?.config.database || undefined
+  return dialect === 'sqlite' ? 'main' : 'public'
+}
+
 export const actions: Record<ActionId, { title: string; run: () => void }> = {
   execute: {
     title: 'Execute Query',
@@ -150,19 +157,29 @@ export const actions: Record<ActionId, { title: string; run: () => void }> = {
         useUiStore.getState().pushToast('info', 'Open a connection first.')
         return
       }
-      // MySQL has no "public": the connection's own database, if it names one
-      const fallback =
-        dialectOf(connectionId) === 'mysql'
-          ? useConnectionsStore.getState().connections.find((c) => c.id === connectionId)?.config.database
-          : dialectOf(connectionId) === 'sqlite'
-            ? 'main'
-            : 'public'
-      const schema = tab?.browseTarget?.schema ?? fallback
+      const schema = tab?.browseTarget?.schema ?? defaultSchema(connectionId)
       if (!schema) {
         useUiStore.getState().pushToast('info', 'Right-click a database in the explorer → New Table…')
         return
       }
       useUiStore.getState().openDesigner({ connectionId, schema })
+    }
+  },
+  exportTables: {
+    title: 'Export Tables…',
+    run: () => {
+      const tab = useEditorStore.getState().tabs.find((t) => t.id === activeTabId())
+      const connectionId = tab?.connectionId ?? useExplorerStore.getState().activeConnectionId
+      if (!connectionId) {
+        useUiStore.getState().pushToast('info', 'Open a connection first.')
+        return
+      }
+      const schema = tab?.browseTarget?.schema ?? defaultSchema(connectionId)
+      if (!schema) {
+        useUiStore.getState().pushToast('info', 'Right-click a database in the explorer → Export Tables…')
+        return
+      }
+      useUiStore.getState().openExportTables({ connectionId, schema })
     }
   },
   compareSchemas: {
@@ -351,6 +368,7 @@ export function setupShortcuts(): Array<() => void> {
       else if (ui.importDialog) ui.closeImport()
       else if (ui.designDialog) ui.closeDesigner()
       else if (ui.diffDialog) ui.closeDiff()
+      else if (ui.exportDialog) ui.closeExportTables()
     }
   }
   window.addEventListener('keydown', onCapture, true)

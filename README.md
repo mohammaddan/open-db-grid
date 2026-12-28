@@ -84,6 +84,8 @@ src/
       sqliteSnapshot.ts       # schema diff for SQLite: read a file (comparing: shared/diff/sqliteDiff.ts)
       postgresExport.ts       # streaming CSV/TSV/JSON export, all engines
       exportFile.ts           # a file that appears only when complete
+      exportClipboard.ts      # the clipboard as an export's target
+      exportTables.ts         # several tables, a file each, from one snapshot
       postgresImport.ts       # streaming CSV/JSON import via COPY FROM STDIN
       driverRegistry.ts
     services/                 # app services (one per domain)
@@ -453,6 +455,18 @@ until it ends. There, a MySQL query tab exports its first 100,000 rows and says 
 has them all. SQLite can't interrupt a sort inside a transaction, so Stop waits for it; and
 while it exports, saving changes to the same file may have to wait and fail as busy (not with `journal_mode` WAL).
 
+Each format can also be **copied to the clipboard**: click CSV, JSON or TSV and choose. The text is the same as in
+the file, up to 50 MB; stopped, failed or too large, the clipboard keeps what it had.
+
+**Export Tables…** (right-click a schema, a database or its Tables folder, or the command palette) saves several tables into
+a folder, one file each, named after the table (`a/b` becomes `a_b.csv`; names that differ only in case get a number). Views and
+PostgreSQL partitions are listed but not ticked. All tables are read as of the same moment, in one read-only
+transaction, so it is refused while your own transaction is open. MySQL tables without transactions (MyISAM) can't be
+read that way; the summary names them. If files with those names exist, nothing is written until you agree to replace them. A
+table that can't be read, or stays locked for 5 seconds, is left out and named, and the others go on; a full disk or a lost
+connection ends the export. Stop keeps the files that are finished. While it runs on PostgreSQL, `TRUNCATE`, `DROP` and `ALTER`
+of the chosen tables wait for it, as with `pg_dump`. It saves rows only: no table definitions and no `INSERT` scripts.
+
 In CSV and TSV an empty cell is
 NULL and `""` is empty text, as in PostgreSQL's own CSV, so the app's import brings back what was exported;
 Settings → Results can write the word `NULL` instead, which is imported as text. PostgreSQL values are the
@@ -475,11 +489,11 @@ Hints in the toolbar, tooltips and command palette always show the keys in effec
 ## 9. Running the tests
 
 ```bash
-npm run test:unit                    # 390 unit tests (no external deps)
+npm run test:unit                    # 398 unit tests (no external deps)
 
 npm run db:up                        # dockerized PostgreSQL 16 on 127.0.0.1:54329
 npm run db:mysql:up                  # dockerized MySQL 8.4 on 127.0.0.1:33069
-npm run test:integration             # 465 tests: 162 PostgreSQL, 146 MySQL, 157 SQLite
+npm run test:integration             # 505 tests: 176 PostgreSQL, 160 MySQL, 169 SQLite
 npm run db:down
 npm run db:mysql:down
 
@@ -570,6 +584,5 @@ lists every action with its current keys.
 
 ## 12. Recommended next features
 
-1. **Export several tables at once**, one file for each.
-2. **Create a table from a file**: import needs an existing table today.
-3. **macOS and Windows packages** (signed), using the same auto-update pipeline.
+1. **Create a table from a file**: import needs an existing table today.
+2. **macOS and Windows packages** (signed), using the same auto-update pipeline.

@@ -107,9 +107,11 @@ export function parseKey(key: string): ExploreSource {
     case 'matview':
       return { kind: 'matview-columns', schema: rest[0], table: rest[1] }
     case 'tables':
-      return { kind: 'schema-tables', schema: rest[0] }
+      return { kind: 'schema-tables', schema: rest.join(':') }
     case 'views':
-      return { kind: 'schema-views', schema: rest[0] }
+      return { kind: 'schema-views', schema: rest.join(':') }
+    case 'matviews':
+      return { kind: 'schema-matviews', schema: rest.join(':') }
     case 'functions':
       return { kind: 'schema-functions', schema: rest[0] }
     case 'procedures':

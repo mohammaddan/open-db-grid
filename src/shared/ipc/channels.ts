@@ -30,6 +30,9 @@ export const IPC = {
   queryExportCancel: 'query:export-cancel',
   /** main → renderer */
   exportProgress: 'query:export-progress',
+  queryExportTables: 'query:export-tables',
+  /** main → renderer */
+  exportTablesProgress: 'query:export-tables-progress',
   querySaveEdits: 'query:save-edits',
   // explorer ---------------------------------------------------------------
   explorerChildren: 'explorer:children',
@@ -58,6 +61,7 @@ export const IPC = {
   settingsGet: 'settings:get',
   settingsSet: 'settings:set',
   dialogExportFile: 'dialog:export-file',
+  dialogExportFolder: 'dialog:export-folder',
   dialogOpenSqlite: 'dialog:open-sqlite',
   dialogCreateSqlite: 'dialog:create-sqlite',
   // import -----------------------------------------------------------------

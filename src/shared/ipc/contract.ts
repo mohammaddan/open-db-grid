@@ -4,7 +4,7 @@ import type { DbConnection, ConnectionGroup, ConnectionSaveRequest, ConnectionTe
 import type { AppSettings, SettingsPatch } from '../models/settings'
 import type { UpdateState } from '../models/updates'
 import type { ImportFile, ImportPreview, ImportPreviewRequest, ImportProgress, ImportRequest, ImportResult } from '../models/importData'
-import type { ExecuteRequest, ExecuteResult, ExplainRequest, ExplainResult, QueryPage, QueryErrorInfo, CancelResult, ExportRequest, ExportResult, ExportProgress, RelationForeignKey } from '../models/result'
+import type { ExecuteRequest, ExecuteResult, ExplainRequest, ExplainResult, QueryPage, QueryErrorInfo, CancelResult, ExportRequest, ExportResult, ExportProgress, ExportTablesProgress, ExportTablesRequest, ExportTablesResult, RelationForeignKey } from '../models/result'
 import type {
   ExplorerNode,
   ExplorerChildrenRequest,
@@ -92,6 +92,9 @@ export interface RendererApi {
     exportResult: (req: ExportRequest) => Promise<ExportResult>
     cancelExport: (exportId: string) => Promise<void>
     onExportProgress: (callback: (p: ExportProgress) => void) => () => void
+    /** a file per table; stopped with cancelExport */
+    exportTables: (req: ExportTablesRequest) => Promise<ExportTablesResult>
+    onExportTablesProgress: (callback: (p: ExportTablesProgress) => void) => () => void
     saveEdits: (
       connectionId: string,
       plan: SafeEditPlan,
@@ -164,6 +167,8 @@ export interface RendererApi {
   dialog: {
     /** opens a save dialog; returns chosen path or null */
     chooseExportFile: (defaultName: string) => Promise<string | null>
+    /** the folder for an export of several tables; null when cancelled */
+    chooseExportFolder: () => Promise<string | null>
     /** picks an existing SQLite file; null when cancelled */
     openSqliteFile: () => Promise<string | null>
     /** creates an empty SQLite file where the user says; never replaces one */

@@ -5,7 +5,8 @@ import type { FilterCondition } from '@shared/sql/filters'
 import { app, ipcMain, dialog, BrowserWindow, shell } from 'electron'
 import { IPC } from '@shared/ipc/channels'
 import type { ConnectionSaveRequest, ConnectionTestRequest } from '@shared/models/connection'
-import type { ExecuteRequest, ExplainRequest, ExportRequest } from '@shared/models/result'
+import type { ExecuteRequest, ExplainRequest, ExportTablesRequest,
+  ExportRequest } from '@shared/models/result'
 import type { ExplorerChildrenRequest, BrowseOptions } from '@shared/models/explorer'
 import type { ConnectionService } from './services/ConnectionService'
 import type { QueryService } from './services/QueryService'
@@ -135,6 +136,7 @@ export function registerIpc(services: AppServices): void {
   )
   handle(IPC.queryExport, async (req: ExportRequest) => queries.exportResult(req))
   handle(IPC.queryExportCancel, async (exportId: string) => queries.cancelExport(exportId))
+  handle(IPC.queryExportTables, async (req: ExportTablesRequest) => queries.exportTables(req))
   handle(
     IPC.querySaveEdits,
     async (connectionId: string, plan: SafeEditPlan, changes: RowChanges) =>
@@ -211,6 +213,15 @@ export function registerIpc(services: AppServices): void {
       ]
     })
     return res.canceled ? null : res.filePath
+  })
+
+  handle(IPC.dialogExportFolder, async (): Promise<string | null> => {
+    const res = await dialog.showOpenDialog({
+      title: 'Export tables into a folder',
+      buttonLabel: 'Choose folder',
+      properties: ['openDirectory', 'createDirectory']
+    })
+    return res.canceled || res.filePaths.length === 0 ? null : res.filePaths[0]
   })
 
   handle(IPC.dialogOpenSqlite, async (): Promise<string | null> => {

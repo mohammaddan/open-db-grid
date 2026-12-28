@@ -116,6 +116,9 @@ export interface DriverSession {
   /** Streams a cursor session to a file (no full materialization). */
   exportResult(req: ExportRequest, hooks?: import('./postgresExport').ExportHooks): Promise<ExportResult>
 
+  /** Reads several tables as of one moment, outside the user's transaction (refused while one is open). */
+  readTables: import('./exportTables').ReadTables
+
   /** Persists pending result-grid edits as parameterized UPDATEs. */
   saveEdits(plan: SafeEditPlan, changes: RowChanges): Promise<SaveEditsResult>
 

@@ -444,7 +444,15 @@ function ExplorerNodeRow(props: {
             }
           ]
         : []),
-      // reading is all it does: offered on read-only connections too
+      // reading is all these do: offered on read-only connections too
+      ...(newTableSchema
+        ? [
+            {
+              label: 'Export Tables…',
+              action: () => useUiStore.getState().openExportTables({ connectionId: connId, schema: newTableSchema })
+            }
+          ]
+        : []),
       ...(node.kind === 'schema' && supports(connId, 'diff')
         ? [
             {

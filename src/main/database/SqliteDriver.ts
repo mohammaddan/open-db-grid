@@ -18,6 +18,7 @@ import { isAbsolute, join } from 'node:path'
 import type { DriverSession } from './DatabaseDriver'
 import { DatabaseError } from './errors'
 import { exportStopped, streamExport, type ExportHooks } from './postgresExport'
+import { refusedInOpenTransaction, type TableReader, type TableReadRequest } from './exportTables'
 import { mapResultKind } from './postgresHelpers'
 import { brokenObjects, keyProblems, loadSqliteTableDesign } from './sqliteDesign'
 import { loadSqliteSnapshot, sqliteCatalog } from './sqliteSnapshot'
@@ -167,6 +168,8 @@ export class SqliteDriverSession implements DriverSession {
   private custom = false
   private txnStartedAt: number | null = null
   private exporting = 0
+  /** the session's transaction is an export's own, not the user's */
+  private readingTables = false
   /** processes of running exports and imports: they end with the connection */
   private readonly helpers = new Set<SqliteProcess>()
   private readonly imports = new Map<string, ImportJob>()
@@ -709,7 +712,7 @@ export class SqliteDriverSession implements DriverSession {
   // -------------------------------------------------------------------------
 
   async txnStatus(): Promise<TransactionStatus> {
-    return { connectionId: this.connectionId, state: this.session.inTxn ? 'open' : 'none', startedAt: this.txnStartedAt ?? undefined }
+    return { connectionId: this.connectionId, state: this.session.inTxn && !this.readingTables ? 'open' : 'none', startedAt: this.txnStartedAt ?? undefined }
   }
 
   async begin(): Promise<void> {
@@ -773,16 +776,10 @@ export class SqliteDriverSession implements DriverSession {
       this.read(async (c) => {
         const info = await this.table(c, schema, table)
         const known = new Map(info.columns.map((x) => [x.name, x]))
-        // rows without a primary key are told apart, and edited, by their rowid
-        const showRowid = info.kind === 'table' && info.pk.length === 0 && info.rowidName
+        const showRowid = shownRowid(info)
         let sort = options?.sort ?? null
         if (sort && !known.has(sort.column) && sort.column !== showRowid) sort = null
-        // the rowid never repeats and is never NULL; a primary key may be NULL in SQLite
-        const key = info.rowidName
-          ? [info.rowidAlias ?? info.rowidName]
-          : info.pk.length && info.pk.every((k) => !known.get(k)?.nullable)
-            ? info.pk
-            : []
+        const key = orderKey(info)
         const terms = orderTerms(key, sort, sort ? (known.get(sort.column)?.nullable ?? false) : true)
         const bounds = options?.bounds && saneBounds(options.bounds, terms.length)
         const plan: PagePlan | { how: 'end' } = !key.length
@@ -808,9 +805,7 @@ export class SqliteDriverSession implements DriverSession {
         } else if (plan.how === 'offset') {
           skip = plan.offset
         }
-        const q = (n: string): string => quoteIdentIn('sqlite', n)
-        // SQLite calls it "rowid" whichever name reads it: a real column may have that one
-        const list = `${showRowid ? `${q(showRowid)} AS ${q(showRowid)}, ` : ''}*`
+        const list = shownColumns(info)
         const values = key.length ? `, ${orderValueColumns(terms, ORDER_VALUE_PREFIX, 'sqlite')}` : ''
         const orderSql = (t: typeof terms): string => (t.length ? `\nORDER BY ${orderByClause(t, 'sqlite')}` : '')
         const res = await c.query(
@@ -943,6 +938,82 @@ export class SqliteDriverSession implements DriverSession {
       throw hooks.signal?.aborted && !lostTxn ? exportStopped() : this.toError(err)
     } finally {
       hooks.signal?.removeEventListener('abort', stop)
+      this.exporting--
+      if (own) this.helpers.delete(own)
+      await own?.close()
+    }
+  }
+
+  /**
+   * Several tables in one read transaction: by a process of its own, or by the
+   * session when only that one knows the attached files.
+   */
+  async readTables(req: TableReadRequest, use: (reader: TableReader) => Promise<void>): Promise<void> {
+    const { schema, signal } = req
+    await this.recovering
+    if (this.disposed) throw new DatabaseError({ message: 'The connection is closed.' })
+    if (this.session.inTxn && !this.readingTables) throw refusedInOpenTransaction()
+    const own = this.custom ? null : new SqliteProcess(this.file, true, READER_BUSY_TIMEOUT_MS)
+    const key = `export:${randomUUID()}`
+    const stop = (): void => {
+      if (own) own.stop(key)
+      // never by ending the process: attached files and temporary tables live in it
+      else this.session.remove(key)
+    }
+    signal?.addEventListener('abort', stop, { once: true })
+    if (own) this.helpers.add(own)
+    this.exporting++
+    try {
+      await (own ?? this.session).run(
+        async (c) => {
+          if (signal?.aborted) throw exportStopped()
+          if (c.inTxn) throw refusedInOpenTransaction()
+          if (!own) this.readingTables = true
+          let broken = false
+          const driver = this
+          try {
+            await c.query('BEGIN')
+            // BEGIN alone takes no snapshot: the first read does
+            await c.query(`SELECT count(*) FROM ${quoteIdentIn('sqlite', schema)}.sqlite_schema`)
+            await use({
+              loose: [],
+              get broken() {
+                return broken || driver.disposed
+              },
+              read: async (table, consume) => {
+                try {
+                  const info = await sqliteTable(c, schema, table)
+                  const terms = orderTerms(orderKey(info), null, true)
+                  const sql =
+                    `SELECT ${shownColumns(info)} FROM ${qualifiedName('sqlite', schema, table)}` +
+                    (terms.length ? `\nORDER BY ${orderByClause(terms, 'sqlite')}` : '')
+                  const columns = this.columnsOf(await c.ask<WorkerColumn[]>({ op: 'cursor-open', sql }))
+                  return await consume({
+                    columns,
+                    fetchNextPage: async (max) => {
+                      const got = await c.ask<{ rows: SqliteValue[][]; more: boolean }>({ op: 'cursor-next', rows: max })
+                      return { rows: got.rows.map((row) => rowObject(row, columns)), hasMore: got.more }
+                    }
+                  })
+                } catch (err) {
+                  if (err instanceof SqliteStopped) broken = true
+                  throw this.toError(err)
+                } finally {
+                  await c.ask({ op: 'cursor-close' }).catch(() => undefined)
+                }
+              }
+            })
+          } finally {
+            await c.query('ROLLBACK').catch(() => undefined)
+            if (!own) this.readingTables = false
+          }
+        },
+        { key }
+      )
+    } catch (err) {
+      throw signal?.aborted ? exportStopped() : this.toError(err)
+    } finally {
+      signal?.removeEventListener('abort', stop)
       this.exporting--
       if (own) this.helpers.delete(own)
       await own?.close()
@@ -1590,6 +1661,24 @@ export class SqliteDriverSession implements DriverSession {
 // ---------------------------------------------------------------------------
 // Helpers
 // ---------------------------------------------------------------------------
+
+/** rows without a primary key are told apart, and edited, by their rowid */
+const shownRowid = (info: SqliteTableInfo): string | null => (info.kind === 'table' && info.pk.length === 0 ? info.rowidName : null)
+
+function shownColumns(info: SqliteTableInfo): string {
+  const rowid = shownRowid(info)
+  if (!rowid) return '*'
+  const q = quoteIdentIn('sqlite', rowid)
+  // SQLite calls it "rowid" whichever name reads it: a real column may have that one
+  return `${q} AS ${q}, *`
+}
+
+/** the rowid never repeats and is never NULL; a primary key may be NULL in SQLite */
+function orderKey(info: SqliteTableInfo): string[] {
+  if (info.rowidName) return [info.rowidAlias ?? info.rowidName]
+  const nullable = new Set(info.columns.filter((c) => c.nullable).map((c) => c.name))
+  return info.pk.some((k) => nullable.has(k)) ? [] : info.pk
+}
 
 const importKey = (id: string): string => `import:${id}`
 const designKey = (id: string): string => `design:${id}`

@@ -36,6 +36,7 @@ import { ImportParseError } from '@shared/import/parse'
 import type { ImportResult } from '@shared/models/importData'
 import { classicExplainToTree } from '@shared/plan/mysqlPlan'
 import { exportStopped, streamExport, type ExportHooks } from './postgresExport'
+import { refusedInOpenTransaction, type TableReader, type TableReadRequest } from './exportTables'
 import { mapResultKind } from './postgresHelpers'
 import {
   exploreMysql,
@@ -224,6 +225,9 @@ interface CountJob {
 // ---------------------------------------------------------------------------
 // A result read row by row, paused between pages
 // ---------------------------------------------------------------------------
+
+/** how long an export of several tables waits for one that is locked */
+const EXPORT_LOCK_WAIT_S = 5
 
 class RowStream {
   private buffer: Record<string, unknown>[] = []
@@ -1739,6 +1743,100 @@ export class MysqlDriverSession implements DriverSession {
       await killing
       if (!txn) lease?.release(true)
       done()
+    }
+  }
+
+  /**
+   * Several tables from one snapshot, on a connection of its own that is closed
+   * afterwards. Only engines with transactions have snapshots; the others are named.
+   */
+  async readTables(req: TableReadRequest, use: (reader: TableReader) => Promise<void>): Promise<void> {
+    if (this.txnLease || this.beginning) throw refusedInOpenTransaction()
+    const { schema, signal } = req
+    const lease = await this.takePooled()
+    const conn = lease.conn
+    let stream: RowStream | undefined
+    let killing: Promise<unknown> | undefined
+    let broken = false
+    const interrupt = (): void => {
+      if (!killing) killing = this.kill(conn.threadId ?? 0).catch(() => undefined)
+      stream?.abandon(exportStopped())
+    }
+    const closed = (): void => {
+      broken = true
+      stream?.abandon(new DatabaseError({ message: 'The connection was closed.' }))
+    }
+    signal?.addEventListener('abort', interrupt, { once: true })
+    this.exportStops.add(closed)
+    try {
+      if (signal?.aborted) throw exportStopped()
+      const engines = await run(
+        conn,
+        `SELECT t.TABLE_NAME AS name FROM information_schema.TABLES t JOIN information_schema.ENGINES e ON e.ENGINE = t.ENGINE
+          WHERE t.TABLE_SCHEMA = ? AND t.TABLE_TYPE <> 'VIEW' AND COALESCE(e.TRANSACTIONS, 'NO') <> 'YES'`,
+        [schema]
+      )
+      await run(conn, `SET SESSION lock_wait_timeout = ${EXPORT_LOCK_WAIT_S}`)
+      // READ COMMITTED as the server's default would ignore the snapshot
+      await run(conn, 'SET TRANSACTION ISOLATION LEVEL REPEATABLE READ')
+      await run(conn, 'START TRANSACTION WITH CONSISTENT SNAPSHOT, READ ONLY')
+      const driver = this
+      await use({
+        loose: (engines.rows ?? []).map((r) => String(r.name)),
+        get broken() {
+          return broken || driver.disposed
+        },
+        read: async (table, consume) => {
+          try {
+            await run(conn, 'SAVEPOINT odg_table')
+            const info = await this.tableKey(lease, schema, table)
+            const terms = orderTerms(info.key, null, true).map((t) => {
+              const cast = mysqlKeysetCast(info.types[t.column] ?? '')
+              return cast ? { ...t, cast } : t
+            })
+            const order = terms.length ? `\nORDER BY ${orderByClause(terms, 'mysql')}` : ''
+            if (signal?.aborted) throw exportStopped()
+            const reading = new RowStream(conn, buildBrowseSql(schema, table, undefined, 'mysql') + order, req.text)
+            stream = reading
+            await reading.start()
+            const fields = reading.fields ?? []
+            return await consume({
+              columns: columnsOf(fields),
+              fetchNextPage: async (max) => {
+                const raw = await reading.take(max)
+                return { rows: raw.map((row) => plainRow(row, fields)), hasMore: !reading.exhausted }
+              }
+            })
+          } catch (err) {
+            if (err instanceof DatabaseError) throw err
+            const info = toMysqlError(err)
+            if (info.code === '1205') {
+              throw new DatabaseError({ ...info, message: `Another session has this table locked. Waited ${EXPORT_LOCK_WAIT_S} seconds for it.` })
+            }
+            throw new DatabaseError(info)
+          } finally {
+            const left = stream
+            stream = undefined
+            if (!signal?.aborted && !broken) {
+              if (left && !left.ended) {
+                // what is left of the rows must be out of the way of the next table
+                await this.kill(conn.threadId ?? 0).catch(() => undefined)
+                await left.drain()
+              }
+              // lets go of the table: nobody waits for it until the last one is done
+              await run(conn, 'ROLLBACK TO SAVEPOINT odg_table').catch(() => (broken = true))
+            }
+          }
+        }
+      })
+    } catch (err) {
+      if (signal?.aborted) throw exportStopped()
+      throw err instanceof DatabaseError ? err : new DatabaseError(toMysqlError(err))
+    } finally {
+      signal?.removeEventListener('abort', interrupt)
+      this.exportStops.delete(closed)
+      await killing
+      lease.release(true)
     }
   }
 

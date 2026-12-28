@@ -6,7 +6,7 @@ import type {
   ConnectionSaveRequest,
   ConnectionTestRequest
 } from '@shared/models/connection'
-import type { ExecuteRequest, ExplainRequest, ExportProgress, ExportRequest } from '@shared/models/result'
+import type { ExecuteRequest, ExplainRequest, ExportTablesProgress, ExportTablesRequest, ExportProgress, ExportRequest } from '@shared/models/result'
 import type { ExplorerChildrenRequest, BrowseTarget, BrowseOptions } from '@shared/models/explorer'
 import type { SafeEditPlan, RowChanges } from '@shared/models/explorer'
 import type { ApplyDesignRequest } from '@shared/design/tableDesign'
@@ -67,6 +67,14 @@ const api: RendererApi = {
       ipcRenderer.on(IPC.exportProgress, handler)
       return () => {
         ipcRenderer.removeListener(IPC.exportProgress, handler)
+      }
+    },
+    exportTables: (req: ExportTablesRequest) => call(IPC.queryExportTables, req),
+    onExportTablesProgress: (callback: (p: ExportTablesProgress) => void) => {
+      const handler = (_: unknown, p: ExportTablesProgress): void => callback(p)
+      ipcRenderer.on(IPC.exportTablesProgress, handler)
+      return () => {
+        ipcRenderer.removeListener(IPC.exportTablesProgress, handler)
       }
     },
     saveEdits: (connectionId: string, plan: SafeEditPlan, changes: RowChanges) =>
@@ -149,6 +157,7 @@ const api: RendererApi = {
   dialog: {
     chooseExportFile: (defaultName: string) =>
       call(IPC.dialogExportFile, defaultName),
+    chooseExportFolder: () => call(IPC.dialogExportFolder),
     openSqliteFile: () => call(IPC.dialogOpenSqlite),
     createSqliteFile: () => call(IPC.dialogCreateSqlite)
   },

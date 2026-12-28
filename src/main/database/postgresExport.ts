@@ -1,10 +1,11 @@
 // Streaming result export. Reads pages from an open cursor session and writes
 // CSV / TSV / JSON to disk: never more than one page in memory, and the file
-// appears only when it is complete (exportFile.ts).
+// appears only when it is complete (exportFile.ts). The clipboard is the other
+// place it can go (exportClipboard.ts).
 
 import type { QueryColumn, ExportRequest, ExportResult } from '@shared/models/result'
 import { DatabaseError } from './errors'
-import { openWholeFile } from './exportFile'
+import { openWholeFile, type WholeFile } from './exportFile'
 
 export interface CursorPageProvider {
   /** the columns when the pages don't bring them */
@@ -17,6 +18,8 @@ export interface ExportHooks {
   /** Stop was pressed */
   signal?: AbortSignal
   onProgress?: (rows: number) => void
+  /** where the text goes instead of a file: the clipboard */
+  openFile?: (target: string) => Promise<WholeFile>
 }
 
 const PAGE_ROWS = 1000
@@ -28,8 +31,7 @@ export const exportStopped = (): DatabaseError =>
 export async function streamExport(
   provider: CursorPageProvider,
   request: ExportRequest,
-  hooks: ExportHooks = {},
-  openFile: typeof openWholeFile = openWholeFile
+  hooks: ExportHooks = {}
 ): Promise<ExportResult> {
   const startedAt = Date.now()
   const json = request.format === 'json'
@@ -38,7 +40,7 @@ export async function streamExport(
     if (hooks.signal?.aborted) throw exportStopped()
   }
   checkStop()
-  const file = await openFile(request.filePath)
+  const file = await (hooks.openFile ?? openWholeFile)(request.filePath)
   let rows = 0
   let bytes = 0
   let shownAt = 0
