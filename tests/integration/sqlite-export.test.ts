@@ -8,6 +8,7 @@ import { afterAll, describe, expect, it } from 'vitest'
 import { driverRegistry } from '@main/database/driverRegistry'
 import type { DbConnection } from '@shared/models/connection'
 import { exportCases } from './exportCases'
+import { matchCases } from './matchCases'
 import { newTableCases } from './newTableCases'
 import { exportTablesCases } from './exportTablesCases'
 
@@ -124,5 +125,42 @@ describe('new table from a file (SQLite)', () => {
     const res = await t.session().execute('SELECT * FROM nt_src')
     expect(res.columns!.map((c) => c.name)).toEqual(['p', 'q', 'r'])
     expect(res.page!.rows[0]).toMatchObject({ p: 1, q: 2, r: 3 })
+  })
+})
+
+describe('import over existing rows (SQLite)', () => {
+  const path = join(home, 'match.db')
+  const admin = async (statements: string[]): Promise<void> => {
+    const d = new DatabaseSync(path, { timeout: 3000 })
+    try {
+      for (const s of statements) d.exec(s)
+    } finally {
+      d.close()
+    }
+  }
+  const t = matchCases({
+    schema: 'main',
+    connect: () =>
+      driverRegistry.forEngine('sqlite').connect({ connection: { ...connection, config: { ...connection.config, database: path } }, secretProvider: async () => null }),
+    admin
+  })
+
+  it('compares keys as their index does, and values exactly', async () => {
+    await admin([
+      'DROP TABLE IF EXISTS um_child',
+      'CREATE TABLE um_child (code TEXT COLLATE NOCASE PRIMARY KEY, v TEXT COLLATE NOCASE, n INTEGER UNIQUE ON CONFLICT REPLACE)',
+      "INSERT INTO um_child VALUES ('abc', 'x', 1), ('def', 'y', 2)"
+    ])
+    expect((await t.load('code,v\nABC,X\nDEF,y\n', { table: 'um_child', key: ['code'] })).merged).toEqual(t.merged(0, 1, 1))
+    expect((await t.failure(t.load('code,v\nq,1\nQ,2\n', { table: 'um_child', key: ['code'] }))).message).toContain('Lines 2 and 3')
+    // ON CONFLICT REPLACE of the table would delete the other row
+    expect((await t.failure(t.load('code,n\nabc,2\n', { table: 'um_child', key: ['code'] }))).message).toMatch(/^Line 2: /)
+    expect(await t.values('SELECT code, v, n FROM um_child ORDER BY code')).toEqual([['abc', 'X', 1], ['def', 'y', 2]])
+  })
+
+  it('names the missing parent row', async () => {
+    await admin(['DROP TABLE IF EXISTS um_child', 'CREATE TABLE um_child (id INTEGER PRIMARY KEY, t INTEGER REFERENCES um_t (id))', 'INSERT INTO um_child VALUES (1, 1)'])
+    expect((await t.failure(t.load('id,t\n1,2\n5,99\n', { table: 'um_child' }))).message).toMatch(/^Line 3: .*id = 99/)
+    expect(await t.values('SELECT t FROM um_child')).toEqual([[1]])
   })
 })

@@ -21,10 +21,12 @@ import type {
   ImportPreviewRequest,
   ImportProgress,
   FileScan,
+  ImportKey,
   ImportRequest,
   ImportResult,
   ImportScanRequest
 } from '@shared/models/importData'
+import type { BrowseTarget } from '@shared/models/explorer'
 import { FileScanner } from '@shared/import/newTable'
 import { DatabaseError } from '@main/database/errors'
 import type { ConnectionService } from './ConnectionService'
@@ -221,14 +223,19 @@ export class ImportService {
           table: req.target.table,
           sourceColumns: req.sourceColumns,
           mapping: req.mapping,
-          create: req.create
+          create: req.create,
+          match: req.match
         },
         req.mode,
-        (rows, bytesRead) => this.onProgress({ importId: req.importId, rows, bytesRead, totalBytes: file.size })
+        (rows, bytesRead, merging) => this.onProgress({ importId: req.importId, rows, bytesRead, totalBytes: file.size, merging })
       )
     } finally {
       this.running.delete(req.importId)
     }
+  }
+
+  async keys(connectionId: string, target: BrowseTarget): Promise<ImportKey[]> {
+    return (await this.connections.ensureSession(connectionId)).importKeys(target.schema, target.table)
   }
 
   async cancel(importId: string): Promise<void> {

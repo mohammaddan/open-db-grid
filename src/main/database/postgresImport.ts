@@ -19,6 +19,8 @@ import {
   type RecordReader
 } from '@shared/import/parse'
 import type { NewTable } from '@shared/import/newTable'
+import type { ImportMatch } from '@shared/models/importData'
+import type { Staging } from './importMerge'
 import { DatabaseError, toQueryErrorInfo } from './errors'
 
 export interface CopyFileInput {
@@ -32,6 +34,8 @@ export interface CopyFileInput {
   mapping: Array<string | null>
   /** make this table first, in the same transaction where the engine can */
   create?: NewTable
+  /** update or skip rows that exist */
+  match?: ImportMatch
 }
 
 export interface CopyFileHooks {
@@ -55,7 +59,8 @@ class FileToCopyRows extends Transform {
 
   constructor(
     private readonly input: CopyFileInput,
-    private readonly onProgress: (rows: number, bytes: number) => void
+    private readonly onProgress: (rows: number, bytes: number) => void,
+    private readonly staged = false
   ) {
     super({ readableObjectMode: false, writableObjectMode: false, readableHighWaterMark: 1 << 16 })
     this.reader = createReader(input.format, input.csv)
@@ -120,7 +125,7 @@ class FileToCopyRows extends Transform {
         this.headerPending = false
         continue
       }
-      const values: Array<string | null> = []
+      const values: Array<string | null> = this.staged ? [String(rec.line), ''] : []
       if (Array.isArray(rec.values)) {
         const fields = rec.values
         if (fields.length !== this.input.sourceColumns.length) {
@@ -136,6 +141,7 @@ class FileToCopyRows extends Transform {
         }
       } else {
         const obj = rec.values
+        if (this.staged) values[1] = this.pairs.map((p) => (obj[p.key] === undefined ? '1' : '0')).join('')
         for (const p of this.pairs) values.push(obj[p.key] ?? null)
       }
       this.lines.push(rec.line)
@@ -149,13 +155,17 @@ class FileToCopyRows extends Transform {
 export async function copyFileIntoTable(
   client: PoolClient,
   input: CopyFileInput,
-  hooks: CopyFileHooks
+  hooks: CopyFileHooks,
+  /** load it here instead of into the table */
+  staging?: Staging
 ): Promise<number> {
   const columns = input.mapping.filter((c): c is string => c !== null)
   if (columns.length === 0) throw new DatabaseError({ message: 'Choose at least one column to import.' })
-  const sql = `COPY ${quoteIdent(input.schema)}.${quoteIdent(input.table)} (${columns.map(quoteIdent).join(', ')}) FROM STDIN`
+  const into = staging?.ref ?? `${quoteIdent(input.schema)}.${quoteIdent(input.table)}`
+  const names = staging ? [staging.line, staging.mask, ...columns] : columns
+  const sql = `COPY ${into} (${names.map(quoteIdent).join(', ')}) FROM STDIN`
 
-  const rows = new FileToCopyRows(input, hooks.onProgress)
+  const rows = new FileToCopyRows(input, hooks.onProgress, staging !== undefined)
   const copy = client.query(copyFrom(sql))
   try {
     await pipeline(createReadStream(input.filePath, { highWaterMark: 1 << 18 }), rows, copy, {

@@ -132,6 +132,7 @@ const api: RendererApi = {
     pickFile: () => call(IPC.importPickFile),
     preview: (req: ImportPreviewRequest) => call(IPC.importPreview, req),
     scan: (req: ImportScanRequest) => call(IPC.importScan, req),
+    keys: (connectionId: string, target: BrowseTarget) => call(IPC.importKeys, connectionId, target),
     run: (req: ImportRequest) => call(IPC.importRun, req),
     cancel: (importId: string) => call(IPC.importCancel, importId),
     onProgress: (callback: (p: ImportProgress) => void) => {

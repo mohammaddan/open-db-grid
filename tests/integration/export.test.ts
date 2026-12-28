@@ -5,6 +5,7 @@ import { join } from 'node:path'
 import { describe, expect, it } from 'vitest'
 import { PG, connectSession, pgAvailable } from './helpers'
 import { exportCases } from './exportCases'
+import { matchCases } from './matchCases'
 import { newTableCases } from './newTableCases'
 import { ET_ROWS, exportTablesCases } from './exportTablesCases'
 
@@ -92,4 +93,34 @@ describe.skipIf(!hasPg)('export of several tables (PostgreSQL)', () => {
 
 describe.skipIf(!hasPg)('new table from a file (PostgreSQL)', () => {
   newTableCases({ dialect: 'postgresql', schema: 'public', connect: () => connectSession(), admin })
+})
+
+describe.skipIf(!hasPg)('import over existing rows (PostgreSQL)', () => {
+  const t = matchCases({ schema: 'public', connect: () => connectSession(), admin })
+
+  it('handles ids PostgreSQL always sets itself, json columns and values that are only equal in their collation', async () => {
+    await admin([
+      'DROP TABLE IF EXISTS um_child',
+      'CREATE TABLE um_child (id int GENERATED ALWAYS AS IDENTITY PRIMARY KEY, code numeric UNIQUE, doc json, tags text[])',
+      `INSERT INTO um_child (code, doc, tags) VALUES (1.0, '{"a": 1}', '{x}'), (2, '{"b": 2}', NULL)`
+    ])
+    const columns = ['id', 'doc', 'tags']
+    const text = '[{"id":1,"doc":{"a":2},"tags":"{x,y}"},{"id":2,"doc":"{\\"b\\": 2}"},{"id":7,"doc":null}]'
+    expect((await t.load(text, { table: 'um_child', format: 'json', columns })).merged).toEqual(t.merged(1, 1, 1))
+    // new rows go on after the ids from the file
+    await t.session().execute('INSERT INTO um_child (code) VALUES (3)')
+    expect(await t.values('SELECT id FROM um_child ORDER BY id')).toEqual([[1], [2], [7], [8]])
+    expect((await t.failure(t.load('code,id\n1,5\n', { table: 'um_child', key: ['code'] }))).message).toContain('GENERATED ALWAYS')
+  })
+
+  it('offers only whole keys on columns', async () => {
+    await admin([
+      'DROP TABLE IF EXISTS um_child',
+      'CREATE TABLE um_child (a int, b int, c text)',
+      'CREATE UNIQUE INDEX um_part ON um_child (a) WHERE b > 0',
+      'CREATE UNIQUE INDEX um_expr ON um_child (lower(c))',
+      'CREATE UNIQUE INDEX um_incl ON um_child (b) INCLUDE (c)'
+    ])
+    expect((await t.session().importKeys('public', 'um_child')).map((k) => k.columns)).toEqual([['b']])
+  })
 })

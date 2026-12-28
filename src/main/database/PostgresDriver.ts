@@ -56,6 +56,7 @@ import {
   buildParameterizedDelete
 } from '@shared/sql/editplanner'
 import {
+  importKeysPostgres,
   explorePostgres,
   columnsForTable,
   resolveVisibleSchema,
@@ -69,6 +70,7 @@ import { refusedInOpenTransaction, type TableReader, type TableReadRequest } fro
 import { cancelRunningQuery } from './postgresCancel'
 import { copyFileIntoTable, type CopyFileInput } from './postgresImport'
 import { createSqlFor, importCancelled, nameTaken } from './createForImport'
+import { checkMatch, mappedColumns, mergeStaged, stagingFor, type Staging } from './importMerge'
 import { loadTableDesign } from './postgresDesign'
 import { refusedInTransaction } from '@shared/sql/scriptTransaction'
 import type { ScriptTransactionOutcome } from '@shared/models/result'
@@ -83,7 +85,7 @@ import {
 import { quoteLiteral } from '@shared/sql/filters'
 import { quoteIdent } from '@shared/import/parse'
 import { formatPlanText, parsePlanJson } from '@shared/plan/plan'
-import type { ImportResult } from '@shared/models/importData'
+import type { ImportKey, ImportMerged, ImportResult } from '@shared/models/importData'
 import { buildPgSsl, mapResultKind } from './postgresHelpers'
 import { buildBrowseSql, buildWhereClause, type FilterCondition } from '@shared/sql/filters'
 import {
@@ -2083,7 +2085,7 @@ async tableColumns(schema: string, table: string): Promise<TableColumnMeta[]> {
     importId: string,
     input: CopyFileInput,
     mode: 'append' | 'replace',
-    onProgress: (rows: number, bytesRead: number) => void
+    onProgress: (rows: number, bytesRead: number, merging?: number) => void
   ): Promise<ImportResult> {
     if (this.readOnly) {
       throw new DatabaseError({ message: 'This connection is read-only — importing data is not allowed.', sqlState: '25006' })
@@ -2132,6 +2134,13 @@ async tableColumns(schema: string, table: string): Promise<TableColumnMeta[]> {
         if (col.generated) throw new DatabaseError({ message: `Column "${name}" is generated and cannot be imported into.` })
       }
 
+      const key = input.match && checkMatch(input, mode, await importKeysPostgres(client, input.schema, input.table))
+      const always = targets.filter((name) => byName.get(name)?.identity === 'a')
+      const fixed = always.filter((name) => !key?.columns.includes(name))
+      if (input.match?.existing === 'update' && fixed.length) {
+        throw new DatabaseError({ message: `PostgreSQL sets ${fixed.join(', ')} itself (GENERATED ALWAYS), so it can't be updated. Skip that column.` })
+      }
+
       if (!begun) {
         await step('prepare')
         await client.query(inUserTxn ? 'SAVEPOINT odg_import' : 'BEGIN')
@@ -2146,8 +2155,63 @@ async tableColumns(schema: string, table: string): Promise<TableColumnMeta[]> {
         await step('statement')
         deletedRows = (await client.query(`DELETE FROM ${qualified}`)).rowCount ?? 0
       }
+      let staging: Staging | undefined
+      if (key) {
+        staging = stagingFor('pg_temp.odg_import_rows', columns.map((c) => c.name))
+        await step('statement')
+        await client.query(
+          `CREATE TEMP TABLE odg_import_rows AS SELECT NULL::bigint AS ${quoteIdent(staging.line)}, NULL::text AS ${quoteIdent(staging.mask)}, ` +
+            `${targets.map((c) => `t.${quoteIdent(c)}`).join(', ')} FROM ${qualified} t WITH NO DATA`
+        )
+      }
       await step('copy')
-      const rows = await copyFileIntoTable(client, input, { signal: controller.signal, onProgress })
+      let read = 0
+      let bytes = 0
+      const rows = await copyFileIntoTable(
+        client,
+        input,
+        {
+          signal: controller.signal,
+          onProgress: (r, b) => {
+            read = r
+            bytes = b
+            onProgress(r, b)
+          }
+        },
+        staging
+      )
+      let merged: ImportMerged | undefined
+      if (key && staging) {
+        const exec = async (sql: string): Promise<number> => {
+          await step('statement')
+          return (await client.query(sql)).rowCount ?? 0
+        }
+        const unit = input.format === 'json' ? 'Row' : 'Line'
+        onProgress(read, bytes, 0)
+        await exec(`CREATE UNIQUE INDEX ON ${staging.ref} (${quoteIdent(staging.line)})`)
+        await exec(`ANALYZE ${staging.ref}`)
+        merged = await mergeStaged(
+          {
+            dialect: 'postgresql', target: qualified, staging, columns: mappedColumns(input), key, match: input.match!,
+            json: input.format !== 'csv', unit, overriding: always.length > 0
+          },
+          {
+            exec,
+            rows: async (sql) => {
+              await step('statement')
+              return (await client.query({ text: sql, rowMode: 'array' })).rows as unknown[][]
+            },
+            // bad values, constraints and errors raised by triggers belong to a row
+            canNarrow: (err) => !run.cancelled && /^(?:2[123]|P0|44)/.test(toQueryErrorInfo(err).sqlState ?? ''),
+            at: (err, line) => {
+              const info = toQueryErrorInfo(err)
+              return new DatabaseError({ ...info, message: `${unit} ${line}: ${info.message}` })
+            },
+            onProgress: (percent) => onProgress(read, bytes, percent)
+          }
+        )
+        await exec(`DROP TABLE ${staging.ref}`)
+      }
       await step('statement')
       const sequencesAdjusted = await this.raiseSequences(client, input.schema, input.table, targets)
 
@@ -2162,7 +2226,7 @@ async tableColumns(schema: string, table: string): Promise<TableColumnMeta[]> {
         // fresh statistics so the table's ≈ estimate is right; best effort
         await client.query(`ANALYZE ${qualified}`).catch(() => undefined)
       }
-      return { rows, durationMs: Date.now() - startedAt, deletedRows, sequencesAdjusted, inTransaction: inUserTxn }
+      return { rows, durationMs: Date.now() - startedAt, deletedRows, merged, sequencesAdjusted, inTransaction: inUserTxn }
     } catch (err) {
       // no cancel may reach the rollback below or the statements after it
       run.phase = 'finish'
@@ -2185,6 +2249,17 @@ async tableColumns(schema: string, table: string): Promise<TableColumnMeta[]> {
     } finally {
       this.imports.delete(importId)
       lease.release(broken)
+    }
+  }
+
+  async importKeys(schema: string, table: string): Promise<ImportKey[]> {
+    const lease = await this.checkout()
+    try {
+      return await importKeysPostgres(lease.client, schema, table)
+    } catch (err) {
+      throw toQueryErrorInfo(err)
+    } finally {
+      lease.release()
     }
   }
 

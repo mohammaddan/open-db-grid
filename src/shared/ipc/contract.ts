@@ -3,7 +3,7 @@ import type { IpcChannel } from './channels'
 import type { DbConnection, ConnectionGroup, ConnectionSaveRequest, ConnectionTestRequest, ConnectionTestResult, OpenConnectionInfo } from '../models/connection'
 import type { AppSettings, SettingsPatch } from '../models/settings'
 import type { UpdateState } from '../models/updates'
-import type { FileScan, ImportScanRequest, ImportFile, ImportPreview, ImportPreviewRequest, ImportProgress, ImportRequest, ImportResult } from '../models/importData'
+import type { ImportKey, FileScan, ImportScanRequest, ImportFile, ImportPreview, ImportPreviewRequest, ImportProgress, ImportRequest, ImportResult } from '../models/importData'
 import type { ExecuteRequest, ExecuteResult, ExplainRequest, ExplainResult, QueryPage, QueryErrorInfo, CancelResult, ExportRequest, ExportResult, ExportProgress, ExportTablesProgress, ExportTablesRequest, ExportTablesResult, RelationForeignKey } from '../models/result'
 import type {
   ExplorerNode,
@@ -152,6 +152,8 @@ export interface RendererApi {
     preview: (req: ImportPreviewRequest) => Promise<ImportPreview>
     /** the whole file; stopped with cancel(scanId) */
     scan: (req: ImportScanRequest) => Promise<FileScan>
+    /** the keys existing rows can be matched by */
+    keys: (connectionId: string, target: BrowseTarget) => Promise<ImportKey[]>
     run: (req: ImportRequest) => Promise<ImportResult>
     cancel: (importId: string) => Promise<void>
     onProgress: (callback: (p: ImportProgress) => void) => () => void

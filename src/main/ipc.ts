@@ -16,6 +16,7 @@ import type { HistoryService, SavedQueriesService } from './services/HistoryServ
 import type { SettingsService } from './services/SettingsService'
 import type { UpdateService } from './services/UpdateService'
 import type { ImportService } from './services/ImportService'
+import type { BrowseTarget } from '@shared/models/explorer'
 import type { ImportScanRequest, ImportPreviewRequest, ImportRequest } from '@shared/models/importData'
 import { isReleaseUrl } from '@shared/models/updates'
 import { toQueryErrorInfo } from './database/errors'
@@ -81,6 +82,7 @@ export function registerIpc(services: AppServices): void {
   })
   handle(IPC.importPreview, async (req: ImportPreviewRequest) => imports.preview(req))
   handle(IPC.importScan, async (req: ImportScanRequest) => imports.scan(req))
+  handle(IPC.importKeys, async (connectionId: string, target: BrowseTarget) => imports.keys(connectionId, target))
   handle(IPC.importRun, async (req: ImportRequest) => imports.run(req))
   handle(IPC.importCancel, async (importId: string) => imports.cancel(importId))
 

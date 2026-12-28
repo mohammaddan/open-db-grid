@@ -24,11 +24,14 @@ import { brokenObjects, keyProblems, loadSqliteTableDesign } from './sqliteDesig
 import { loadSqliteSnapshot, sqliteCatalog } from './sqliteSnapshot'
 import type { SchemaSnapshot } from '@shared/diff/snapshot'
 import { SqliteRowError, importIntoSqlite } from './sqliteImport'
+import { sqliteAffinity, type SqliteAffinity } from '@shared/sql/sqliteTokens'
 import { createSqlFor, importCancelled, nameTaken } from './createForImport'
+import { checkMatch, mappedColumns, mergeStaged, stagingFor, type Staging } from './importMerge'
 import type { CopyFileInput } from './postgresImport'
 import { SqliteError, SqliteProcess, SqliteStopped, type SqliteConn } from './SqliteProcess'
 import {
   exploreSqlite,
+  sqliteImportKeys,
   sqliteEstimateRows,
   sqliteForeignKeys,
   sqliteSearchTables,
@@ -69,7 +72,7 @@ import type {
 import { designFingerprint, type ApplyDesignRequest, type ApplyDesignResult, type LoadedTableDesign } from '@shared/design/tableDesign'
 import { sqlitePlanLines } from '@shared/plan/sqlitePlan'
 import { ImportParseError } from '@shared/import/parse'
-import type { ImportResult } from '@shared/models/importData'
+import type { ImportKey, ImportMerged, ImportResult } from '@shared/models/importData'
 import type { TransactionStatus } from '@shared/models/transactions'
 import type { FilterCondition } from '@shared/sql/filters'
 import { buildBrowseSql, buildWhereClause } from '@shared/sql/filters'
@@ -133,6 +136,8 @@ const NOT_AVAILABLE = (what: string): DatabaseError =>
   new DatabaseError({ message: `${what} is not available for SQLite connections yet.`, code: 'ODG_NOT_SUPPORTED' })
 
 const READ_ONLY = (what: string): DatabaseError => new DatabaseError({ message: what, sqlState: '25006', code: '25006' })
+
+const STAGED_TYPE: Record<SqliteAffinity, string> = { integer: 'INTEGER', real: 'REAL', numeric: 'NUMERIC', text: 'TEXT', none: '' }
 
 interface ImportJob {
   cancelled: boolean
@@ -1049,7 +1054,7 @@ export class SqliteDriverSession implements DriverSession {
     importId: string,
     input: CopyFileInput,
     mode: 'append' | 'replace',
-    onProgress: (rows: number, bytesRead: number) => void
+    onProgress: (rows: number, bytesRead: number, merging?: number) => void
   ): Promise<ImportResult> {
     if (this.readOnly) throw READ_ONLY('This connection is read-only — importing data is not allowed.')
     const createSql = createSqlFor('sqlite', input)
@@ -1086,7 +1091,7 @@ export class SqliteDriverSession implements DriverSession {
     }
 
     const fill = async (c: SqliteConn, inUserTxn: boolean, begun: boolean): Promise<ImportResult> => {
-      const prepare = async (): Promise<Awaited<ReturnType<typeof sqliteTable>>> => {
+      const prepare = async (): Promise<{ info: SqliteTableInfo; key?: ImportKey }> => {
         const info = await sqliteTable(c, input.schema, input.table)
         if (info.columns.length === 0) throw new DatabaseError({ message: `Table ${input.schema}.${input.table} was not found.` })
         if (info.kind !== 'table') throw new DatabaseError({ message: `${input.table} is a view: import into a table.` })
@@ -1099,14 +1104,14 @@ export class SqliteDriverSession implements DriverSession {
           if (!col) throw new DatabaseError({ message: `Column "${name}" does not exist in ${input.schema}.${input.table}.` })
           if (col.generated) throw new DatabaseError({ message: `Column "${name}" is generated and cannot be imported into.` })
         }
-        return info
+        return { info, key: input.match && checkMatch(input, mode, await sqliteImportKeys(c, input.schema, input.table)) }
       }
       // before BEGIN there is nothing to undo; a table made for this has to go
       const early = begun ? null : await prepare()
       if (own) await c.query(`PRAGMA cache_size = ${IMPORT_CACHE}`)
       if (!begun) await c.query(inUserTxn ? 'SAVEPOINT odg_import' : 'BEGIN IMMEDIATE')
       try {
-        const info = early ?? (await prepare())
+        const { info, key } = early ?? (await prepare())
         let deletedRows: number | undefined
         if (mode === 'replace') {
           try {
@@ -1119,11 +1124,64 @@ export class SqliteDriverSession implements DriverSession {
             })
           }
         }
-        const { rows, warnings } = await importIntoSqlite(input, info.columns, {
-          insert: (sql, batch) => c.ask({ op: 'insert', sql, rows: batch, ms: IMPORT_SLICE_MS }),
-          check,
-          onProgress
-        })
+        const staging = key && stagingFor('temp.odg_import_rows', info.columns.map((x) => x.name))
+        const columns = mappedColumns(input)
+        if (staging) {
+          // the affinity converts a value as the target would; ANY keeps it in a STRICT table
+          const type = (name: string): string => {
+            const declared = info.columns.find((x) => x.name === name)?.dataType ?? ''
+            return /^any$/i.test(declared) ? '' : STAGED_TYPE[sqliteAffinity(declared)]
+          }
+          await c.query(
+            `CREATE TABLE ${staging.ref} (${q(staging.line)} INTEGER PRIMARY KEY, ${q(staging.mask)} TEXT, ${columns.map((n) => `${q(n)} ${type(n)}`).join(', ')})`
+          )
+        }
+        let read = 0
+        let bytes = 0
+        const { rows, warnings } = await importIntoSqlite(
+          input,
+          info.columns,
+          {
+            insert: (sql, batch) => c.ask({ op: 'insert', sql, rows: batch, ms: IMPORT_SLICE_MS }),
+            check,
+            onProgress: (r, b) => {
+              read = r
+              bytes = b
+              onProgress(r, b)
+            }
+          },
+          staging
+        )
+        let merged: ImportMerged | undefined
+        if (key && staging) {
+          onProgress(read, bytes, 0)
+          const unit = input.format === 'json' ? 'Row' : 'Line'
+          const read1 = async (sql: string, max = 1): Promise<unknown[][]> => {
+            check()
+            return (await c.query(sql, { rows: max })).rows
+          }
+          merged = await mergeStaged(
+            {
+              dialect: 'sqlite', target: `${q(input.schema)}.${q(input.table)}`, staging, columns, key, match: input.match!,
+              json: input.format !== 'csv', unit
+            },
+            {
+              exec: async (sql) => {
+                check()
+                return (await c.query(sql)).changes
+              },
+              rows: (sql) => read1(sql),
+              // constraint, type mismatch, too big; RAISE(ROLLBACK) in a trigger ends the transaction
+              canNarrow: (err) => err instanceof SqliteError && [1, 18, 19, 20].includes((err.errcode ?? 0) & 0xff) && c.inTxn && !job.cancelled,
+              at: async (err, line) => {
+                const row = (await read1(`SELECT ${columns.map(q).join(', ')} FROM ${staging.ref} WHERE ${q(staging.line)} = ${line}`))[0] ?? []
+                return new SqliteRowError(err as SqliteError, `${unit} ${line}`, new Map(columns.map((n, i) => [n, row[i]])))
+              },
+              onProgress: (percent) => onProgress(read, bytes, percent)
+            }
+          )
+          await c.query(`DROP TABLE ${staging.ref}`)
+        }
         for (let n = 1; ; n++) {
           check()
           job.finishing = true
@@ -1137,7 +1195,7 @@ export class SqliteDriverSession implements DriverSession {
             throw err
           }
         }
-        return { rows, durationMs: Date.now() - startedAt, deletedRows, sequencesAdjusted: [], inTransaction: inUserTxn, ...(warnings.length ? { warnings } : {}) }
+        return { rows, durationMs: Date.now() - startedAt, deletedRows, ...(merged ? { merged } : {}), sequencesAdjusted: [], inTransaction: inUserTxn, ...(warnings.length ? { warnings } : {}) }
       } catch (err) {
         if (err instanceof SqliteStopped) throw err
         const stillOpen = c.inTxn
@@ -1207,6 +1265,10 @@ export class SqliteDriverSession implements DriverSession {
       }
     }
     return new DatabaseError({ ...info, message: `${err.where}: ${message}` })
+  }
+
+  async importKeys(schema: string, table: string): Promise<ImportKey[]> {
+    return this.read((c) => sqliteImportKeys(c, schema, table))
   }
 
   /** stops a running import between two rounds of inserts, or takes a waiting one out */

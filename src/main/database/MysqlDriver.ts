@@ -32,15 +32,17 @@ import { designFingerprint } from '@shared/design/tableDesign'
 import type { ApplyDesignRequest, ApplyDesignResult, LoadedTableDesign, StatementSession } from '@shared/design/tableDesign'
 import { ImportCancelled, insertFileIntoTable } from './mysqlImport'
 import { createSqlFor, importCancelled, nameTaken } from './createForImport'
+import { checkMatch, mappedColumns, mergeStaged, stagingFor, type Staging } from './importMerge'
 import type { CopyFileInput } from './postgresImport'
 import { ImportParseError } from '@shared/import/parse'
-import type { ImportResult } from '@shared/models/importData'
+import type { ImportKey, ImportMerged, ImportResult } from '@shared/models/importData'
 import { classicExplainToTree } from '@shared/plan/mysqlPlan'
 import { exportStopped, streamExport, type ExportHooks } from './postgresExport'
 import { refusedInOpenTransaction, type TableReader, type TableReadRequest } from './exportTables'
 import { mapResultKind } from './postgresHelpers'
 import {
   exploreMysql,
+  mysqlImportKeys,
   mysqlColumns,
   mysqlEstimateRows,
   mysqlForeignKeys,
@@ -228,6 +230,9 @@ interface CountJob {
 // ---------------------------------------------------------------------------
 // A result read row by row, paused between pages
 // ---------------------------------------------------------------------------
+
+/** errors that are not about one row: lock waits, deadlocks, a killed query */
+const NOT_A_ROW = new Set([1205, 1213, 1317, 3024])
 
 /** how long a failed import waits for others to let go of the table it made */
 const DROP_CREATED_WAIT_S = 5
@@ -2064,7 +2069,7 @@ export class MysqlDriverSession implements DriverSession {
     importId: string,
     input: CopyFileInput,
     mode: 'append' | 'replace',
-    onProgress: (rows: number, bytesRead: number) => void
+    onProgress: (rows: number, bytesRead: number, merging?: number) => void
   ): Promise<ImportResult> {
     if (this.readOnly) {
       throw new DatabaseError({ message: 'This connection is read-only — importing data is not allowed.', sqlState: '25006' })
@@ -2090,6 +2095,8 @@ export class MysqlDriverSession implements DriverSession {
     let begun = false
     let broken = false
     let restoreMode: string | undefined
+    /** the temporary table, which a rollback leaves behind */
+    let staged: Staging | undefined
     const cancelled = (): DatabaseError => importCancelled(input)
     try {
       if (createSql) {
@@ -2115,6 +2122,22 @@ export class MysqlDriverSession implements DriverSession {
         if (!col) throw new DatabaseError({ message: `Column "${name}" does not exist in ${input.schema}.${input.table}.` })
         if (col.generated) throw new DatabaseError({ message: `Column "${name}" is generated and cannot be imported into.` })
       }
+      const key = input.match && checkMatch(input, mode, await mysqlImportKeys(this.q(lease), input.schema, input.table))
+      if (key) {
+        const engine = (
+          await run(
+            lease.conn,
+            `SELECT t.ENGINE AS engine, e.TRANSACTIONS AS safe FROM information_schema.TABLES t LEFT JOIN information_schema.ENGINES e ON e.ENGINE = t.ENGINE
+              WHERE t.TABLE_SCHEMA = ? AND t.TABLE_NAME = ?`,
+            [input.schema, input.table]
+          )
+        ).rows?.[0]
+        if (engine?.safe !== 'YES') {
+          throw new DatabaseError({
+            message: `${input.table} is a ${String(engine?.engine ?? 'special')} table, which has no transactions: overwritten values could not be brought back if a row fails. Only adding or replacing rows is possible.`
+          })
+        }
+      }
       if (job.cancelled) throw cancelled()
 
       // a value that doesn't fit is an error, not a warning and a 0, whatever the server's sql_mode
@@ -2124,27 +2147,80 @@ export class MysqlDriverSession implements DriverSession {
         restoreMode = mode0
       }
 
+      const qualified = qualifiedName('mysql', input.schema, input.table)
+      const staging = key && stagingFor(qualifiedName('mysql', input.schema, 'odg_import_rows'), columns.map((c) => c.name))
+      const stage = async (): Promise<void> => {
+        if (!staging) return
+        const q = (n: string): string => quoteIdentIn('mysql', n)
+        // the outer join gives the columns' own types without NOT NULL
+        await run(
+          lease.conn,
+          `CREATE TEMPORARY TABLE ${staging.ref} (${q(staging.line)} BIGINT NOT NULL DEFAULT 0 PRIMARY KEY, ${q(staging.mask)} TEXT) ENGINE=InnoDB ` +
+            `SELECT ${targets.map((c) => `t.${q(c)}`).join(', ')} FROM (SELECT 1 AS one) o LEFT JOIN ${qualified} t ON FALSE LIMIT 0`
+        )
+        staged = staging
+      }
+      // some servers (GTID) refuse to make it inside a transaction
+      if (!inUserTxn) await stage()
       await run(lease.conn, inUserTxn ? 'SAVEPOINT odg_import' : 'START TRANSACTION')
       begun = true
       // KILL QUERY needs the connection's thread
       job.threadId = lease.conn.threadId ?? undefined
+      if (inUserTxn) await stage()
 
-      const qualified = qualifiedName('mysql', input.schema, input.table)
       let deletedRows: number | undefined
       if (mode === 'replace') {
         // DELETE, not TRUNCATE: TRUNCATE commits, and fails on referenced tables
         deletedRows = (await run(lease.conn, `DELETE FROM ${qualified}`)).header?.affectedRows ?? 0
       }
       if (job.cancelled) throw cancelled()
+      let read = 0
+      let bytes = 0
+      const inTransaction = (): Promise<boolean> =>
+        run(lease.conn, 'DO 0')
+          .then((r) => r.header !== undefined && (r.header.serverStatus & SERVER_STATUS_IN_TRANS) !== 0)
+          .catch(() => false)
       const rows = await insertFileIntoTable(input, columns, {
         run: async (sql) => ({ affectedRows: (await run(lease.conn, sql)).header?.affectedRows ?? 0 }),
         cancelled: () => job.cancelled,
-        onProgress,
-        inTransaction: () =>
-          run(lease.conn, 'DO 0')
-            .then((r) => r.header !== undefined && (r.header.serverStatus & SERVER_STATUS_IN_TRANS) !== 0)
-            .catch(() => false)
-      })
+        onProgress: (r, b) => {
+          read = r
+          bytes = b
+          onProgress(r, b)
+        },
+        inTransaction
+      }, staging)
+      let merged: ImportMerged | undefined
+      if (key && staging) {
+        onProgress(read, bytes, 0)
+        const check = (): void => {
+          if (job.cancelled) throw cancelled()
+        }
+        merged = await mergeStaged(
+          {
+            dialect: 'mysql', target: qualified, staging, columns: mappedColumns(input), key, match: input.match!,
+            json: input.format !== 'csv', unit: input.format === 'json' ? 'Row' : 'Line'
+          },
+          {
+            exec: async (sql) => {
+              check()
+              const { header } = await run(lease.conn, sql)
+              // an UPDATE's affectedRows also counts rows that stayed the same
+              return (sql.startsWith('UPDATE') ? header?.changedRows : header?.affectedRows) ?? 0
+            },
+            rows: async (sql) => {
+              check()
+              return ((await run(lease.conn, sql)).rows ?? []).map((r) => Object.values(r))
+            },
+            canNarrow: async (err) => {
+              const no = (err as { errno?: number }).errno
+              return typeof no === 'number' && !NOT_A_ROW.has(no) && !job.cancelled && (await inTransaction())
+            },
+            at: (err, line) => Object.assign(err as Error, { where: `${input.format === 'json' ? 'Row' : 'Line'} ${line}` }),
+            onProgress: (percent) => onProgress(read, bytes, percent)
+          }
+        )
+      }
 
       // past this point a cancel no longer applies
       job.finishing = true
@@ -2160,7 +2236,7 @@ export class MysqlDriverSession implements DriverSession {
         await run(lease.conn, `ANALYZE TABLE ${qualified}`).catch(() => undefined)
       }
       // InnoDB moves AUTO_INCREMENT past explicit ids itself: nothing to adjust
-      return { rows, durationMs: Date.now() - startedAt, deletedRows, sequencesAdjusted: [], inTransaction: inUserTxn }
+      return { rows, durationMs: Date.now() - startedAt, deletedRows, merged, sequencesAdjusted: [], inTransaction: inUserTxn }
     } catch (err) {
       job.finishing = true
       await job.killing
@@ -2191,12 +2267,19 @@ export class MysqlDriverSession implements DriverSession {
       let message = where ? `${where}: ${info.message}` : info.message
       if ((err as { errno?: number }).errno === ER_LOCK_DEADLOCK) {
         message += inUserTxn
-          ? '\nMySQL rolled back the whole transaction (deadlock): the earlier statements in it were undone. No rows were added.'
-          : '\nMySQL rolled back the import (deadlock). No rows were added.'
+          ? '\nMySQL rolled back the whole transaction (deadlock): the earlier statements in it were undone. Nothing was imported.'
+          : '\nMySQL rolled back the import (deadlock). Nothing was changed.'
       }
       throw new DatabaseError({ ...info, message })
     } finally {
       this.imports.delete(importId)
+      if (staged && !broken) {
+        // without TEMPORARY this would commit
+        await run(lease.conn, `DROP TEMPORARY TABLE IF EXISTS ${staged.ref}`).catch(() => {
+          if (lease.owned) lease.dirty = true
+          else if (this.txnLease) this.txnLease.dirty = true
+        })
+      }
       // a dirty connection is thrown away, and may be closed already
       if (restoreMode !== undefined && !broken && !(lease.owned && lease.dirty)) {
         await run(lease.conn, `SET SESSION sql_mode = ${quoteLiteralIn('mysql', restoreMode)}`).catch(() => {
@@ -2209,6 +2292,10 @@ export class MysqlDriverSession implements DriverSession {
       lease.release(broken)
       ended()
     }
+  }
+
+  async importKeys(schema: string, table: string): Promise<ImportKey[]> {
+    return this.withLease((lease) => mysqlImportKeys(this.q(lease), schema, table))
   }
 
   /**

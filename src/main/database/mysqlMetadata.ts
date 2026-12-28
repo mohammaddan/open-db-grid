@@ -4,6 +4,7 @@
 // a MySQL database. Every column read from information_schema is aliased:
 // MySQL 8 returns their names in upper case otherwise.
 
+import type { ImportKey } from '@shared/models/importData'
 import type {
   ExplorerNode,
   ExploreSource,
@@ -444,4 +445,23 @@ export function mysqlKeysetCast(columnType: string): string | null | undefined {
   if (/^time\b/.test(t)) return 'TIME(6)'
   // text and year: compared in the column's own collation, as ORDER BY sorts it
   return undefined
+}
+
+/** keys an import can match rows by: whole unique indexes on whole columns */
+export async function mysqlImportKeys(db: MyQuery, schema: string, table: string): Promise<ImportKey[]> {
+  // EXPRESSION is missing before 8.0.13; there, and for an expression part, the column is what counts
+  const rows = await db.rows<{ name: string; col: string | null; part: number | string | null }>(
+    `SELECT INDEX_NAME AS name, COLUMN_NAME AS col, SUB_PART AS part FROM information_schema.STATISTICS
+      WHERE TABLE_SCHEMA = ? AND TABLE_NAME = ? AND NON_UNIQUE = 0 ORDER BY INDEX_NAME <> 'PRIMARY', INDEX_NAME, SEQ_IN_INDEX`,
+    [schema, table]
+  )
+  const keys = new Map<string, ImportKey>()
+  const partial = new Set<string>()
+  for (const r of rows) {
+    if (r.col === null || r.part !== null) partial.add(r.name)
+    const key = keys.get(r.name) ?? { name: r.name, columns: [], primary: r.name === 'PRIMARY' }
+    if (r.col !== null) key.columns.push(r.col)
+    keys.set(r.name, key)
+  }
+  return [...keys.values()].filter((k) => !partial.has(k.name))
 }

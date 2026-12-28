@@ -8,6 +8,7 @@ import { quoteIdentIn } from '@shared/sql/dialect'
 import { isPlainNumber, sqliteAffinity } from '@shared/sql/sqliteTokens'
 import type { TableColumnMeta } from '@shared/models/explorer'
 import type { CopyFileInput } from './postgresImport'
+import type { Staging } from './importMerge'
 import { DatabaseError } from './errors'
 import { SqliteError } from './SqliteProcess'
 
@@ -88,7 +89,9 @@ export function numberProblem(dataType: string, v: unknown): 'text' | 'rounded' 
 export async function importIntoSqlite(
   input: CopyFileInput,
   columns: TableColumnMeta[],
-  hooks: SqliteImportHooks
+  hooks: SqliteImportHooks,
+  /** load it here instead of into the table */
+  staging?: Staging
 ): Promise<{ rows: number; warnings: string[] }> {
   const byName = new Map(columns.map((c) => [c.name, c]))
   const pairs = input.mapping
@@ -101,8 +104,9 @@ export async function importIntoSqlite(
   if (pairs.length === 0) throw new DatabaseError({ message: 'Choose at least one column to import.' })
   const q = (name: string): string => quoteIdentIn('sqlite', name)
   const sql =
-    `INSERT INTO ${q(input.schema)}.${q(input.table)} (${pairs.map((p) => q(p.column)).join(', ')}) ` +
-    `VALUES (${pairs.map(() => '?').join(', ')})`
+    `INSERT INTO ${staging?.ref ?? `${q(input.schema)}.${q(input.table)}`} ` +
+    `(${[...(staging ? [staging.line, staging.mask] : []), ...pairs.map((p) => p.column)].map(q).join(', ')}) ` +
+    `VALUES (${[...(staging ? ['?', '?'] : []), ...pairs.map(() => '?')].join(', ')})`
   const unit = input.format === 'json' ? 'Row' : 'Line'
 
   const reader: RecordReader = createReader(input.format, input.csv)
@@ -135,7 +139,10 @@ export async function importIntoSqlite(
         rec.line
       )
     }
-    return pairs.map((p) => {
+    const extra = staging
+      ? [BigInt(rec.line), Array.isArray(fields) ? '' : pairs.map((p) => (fields[p.key] === undefined ? '1' : '0')).join('')]
+      : []
+    const values = pairs.map((p) => {
       const v = Array.isArray(fields) ? (fields[p.index] ?? (input.csv.emptyIsNull ? null : '')) : (fields[p.key] ?? null)
       if (v === null) return null
       size += v.length + 8
@@ -144,6 +151,7 @@ export async function importIntoSqlite(
       if (problem && p[problem].n++ === 0) p[problem].line = rec.line
       return out
     })
+    return [...extra, ...values]
   }
 
   const flush = async (): Promise<void> => {
@@ -162,7 +170,7 @@ export async function importIntoSqlite(
       } catch (err) {
         if (!(err instanceof SqliteError) || err.row === undefined) throw err
         const i = at + err.row
-        throw new SqliteRowError(err, `${unit} ${batchLines[i]}`, new Map(pairs.map((p, c) => [p.column, batch[i][c]])))
+        throw new SqliteRowError(err, `${unit} ${batchLines[i]}`, new Map(pairs.map((p, c) => [p.column, batch[i][c + (staging ? 2 : 0)]])))
       }
     }
   }

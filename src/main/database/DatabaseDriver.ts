@@ -94,8 +94,11 @@ export interface DriverSession {
     importId: string,
     input: import('./postgresImport').CopyFileInput,
     mode: 'append' | 'replace',
-    onProgress: (rows: number, bytesRead: number) => void
+    onProgress: (rows: number, bytesRead: number, merging?: number) => void
   ): Promise<import('@shared/models/importData').ImportResult>
+
+  /** The keys an import can match existing rows by, the primary key first. */
+  importKeys(schema: string, table: string): Promise<import('@shared/models/importData').ImportKey[]>
 
   /** Stops a running import (the table is left unchanged). */
   cancelImport(importId: string): Promise<void>

@@ -68,6 +68,7 @@ export const IPC = {
   importPickFile: 'import:pick-file',
   importPreview: 'import:preview',
   importScan: 'import:scan',
+  importKeys: 'import:keys',
   importRun: 'import:run',
   importCancel: 'import:cancel',
   /** main → renderer push of ImportProgress */

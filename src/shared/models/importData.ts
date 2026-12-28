@@ -43,6 +43,32 @@ export interface ImportScanRequest {
 
 export type ImportMode = 'append' | 'replace'
 
+/** a primary or unique key that says which row of the table a row of the file is */
+export interface ImportKey {
+  name: string
+  columns: string[]
+  primary: boolean
+  /** SQLite: how the key compares each column */
+  collations?: string[]
+}
+
+/** with mode "append": rows whose key is in the table already */
+export interface ImportMatch {
+  key: string[]
+  existing: 'update' | 'skip'
+  /** a NULL in the file leaves the old value */
+  keepWhenNull: boolean
+}
+
+export interface ImportMerged {
+  added: number
+  updated: number
+  /** in the table already with the same values */
+  unchanged: number
+  /** in the table already and left alone, as asked */
+  skipped: number
+}
+
 export interface ImportRequest {
   /** caller-chosen id: progress events and cancel refer to it */
   importId: string
@@ -56,6 +82,8 @@ export interface ImportRequest {
   /** per source column: table column to fill, or null to skip */
   mapping: Array<string | null>
   mode: ImportMode
+  /** update or skip the rows that exist, instead of failing on them */
+  match?: ImportMatch
   /** make the target first; it goes again when the import fails or is stopped */
   create?: NewTable
 }
@@ -65,11 +93,15 @@ export interface ImportProgress {
   rows: number
   bytesRead: number
   totalBytes: number
+  /** the file is read and its rows go into the table: 0–100 */
+  merging?: number
 }
 
 export interface ImportResult {
   rows: number
   durationMs: number
+  /** what happened to the file's rows when they were matched with the table's */
+  merged?: ImportMerged
   /** rows removed first in "replace" mode */
   deletedRows?: number
   /** sequences moved up past imported ids */

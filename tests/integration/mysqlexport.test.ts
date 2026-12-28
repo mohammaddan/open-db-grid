@@ -4,6 +4,7 @@ import { join } from 'node:path'
 import { describe, expect, it } from 'vitest'
 import { adminConnection, connectMysql, mysqlAvailable } from './mysqlHelpers'
 import { BIG_ROWS, exportCases } from './exportCases'
+import { matchCases } from './matchCases'
 import { newTableCases } from './newTableCases'
 import { ET_ROWS, exportTablesCases } from './exportTablesCases'
 
@@ -140,5 +141,34 @@ describe.skipIf(!hasMysql)('new table from a file (MySQL)', () => {
     const long = 'ش'.repeat(70_000)
     await t.create(`code,body\n${'k'.repeat(300)},${long}\nb,😀\n`, 'nt_new', { key: 'code' })
     expect(await t.count("nt_new WHERE CHAR_LENGTH(body) = 70000 OR body = '😀'")).toBe(2)
+  })
+})
+
+describe.skipIf(!hasMysql)('import over existing rows (MySQL)', () => {
+  const t = matchCases({ schema: 'odg_test', connect: () => connectMysql(), admin })
+
+  it('keeps every type, and the time of the last change of rows that stay the same', async () => {
+    await admin([
+      'DROP TABLE IF EXISTS um_child',
+      `CREATE TABLE um_child (id INT AUTO_INCREMENT PRIMARY KEY, e ENUM('a','b') NOT NULL, j JSON, b BIT(3), ok BOOLEAN, d DATETIME(3), f FLOAT, bin VARBINARY(4),
+        at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP)`,
+      `INSERT INTO um_child VALUES (1, 'a', '{"x": 1}', 5, 1, '2024-01-01 10:00:00.123', 0.1, X'00FF', '2020-01-01'), (2, 'b', NULL, 1, 0, NULL, 2.5, NULL, '2020-01-01')`
+    ])
+    const head = 'id,e,j,b,ok,d,f,bin\n'
+    const same = '1,a,"{""x"": 1}",5,true,2024-01-01 10:00:00.123,0.1,0x00ff\n'
+    expect((await t.load(head + same + '2,a,,1,false,,2.5,\n', { table: 'um_child', keepWhenNull: true })).merged).toEqual(t.merged(0, 1, 1))
+    expect(await t.values('SELECT id, YEAR(at) = 2020 AS old FROM um_child ORDER BY id').then((r) => r.map((x) => Number(x[1])))).toEqual([1, 0])
+  })
+
+  it('finds keys that are equal in the collation, and a prefix is no key', async () => {
+    await admin(['DROP TABLE IF EXISTS um_child', 'CREATE TABLE um_child (code VARCHAR(20) UNIQUE, v INT, w VARCHAR(50), UNIQUE KEY pre (w(5)))', "INSERT INTO um_child VALUES ('abc', 1, 'w')"])
+    expect((await t.session().importKeys('odg_test', 'um_child')).map((k) => k.columns)).toEqual([['code']])
+    expect((await t.load('code,v\nABC,2\n', { table: 'um_child', key: ['code'] })).merged).toEqual(t.merged(0, 1))
+    expect((await t.failure(t.load('code,v\nk,2\nK,3\n', { table: 'um_child', key: ['code'] }))).message).toContain('Lines 2 and 3')
+  })
+
+  it('refuses a table without transactions', async () => {
+    await admin(['DROP TABLE IF EXISTS um_child', 'CREATE TABLE um_child (id INT PRIMARY KEY, v INT) ENGINE=MyISAM'])
+    expect((await t.failure(t.load('id,v\n1,2\n', { table: 'um_child' }))).message).toContain('MyISAM')
   })
 })

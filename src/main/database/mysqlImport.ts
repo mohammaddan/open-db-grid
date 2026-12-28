@@ -10,6 +10,7 @@ import { ImportParseError, createReader, type RecordReader } from '@shared/impor
 import { quoteIdentIn, quoteLiteralIn } from '@shared/sql/dialect'
 import type { TableColumnMeta } from '@shared/models/explorer'
 import type { CopyFileInput } from './postgresImport'
+import type { Staging } from './importMerge'
 import { DatabaseError } from './errors'
 
 const BATCH_ROWS = 1000
@@ -61,7 +62,9 @@ const AT_ROW = / at row (\d+)$/
 export async function insertFileIntoTable(
   input: CopyFileInput,
   columns: TableColumnMeta[],
-  hooks: InsertFileHooks
+  hooks: InsertFileHooks,
+  /** load it here instead of into the table */
+  staging?: Staging
 ): Promise<number> {
   const byName = new Map(columns.map((c) => [c.name, c]))
   const pairs = input.mapping
@@ -70,8 +73,8 @@ export async function insertFileIntoTable(
   if (pairs.length === 0) throw new DatabaseError({ message: 'Choose at least one column to import.' })
   const convert = pairs.map((p) => literalFor(byName.get(p.column)?.dataType ?? 'text'))
   const head =
-    `INSERT INTO ${quoteIdentIn('mysql', input.schema)}.${quoteIdentIn('mysql', input.table)} ` +
-    `(${pairs.map((p) => quoteIdentIn('mysql', p.column)).join(', ')}) VALUES\n`
+    `INSERT INTO ${staging?.ref ?? `${quoteIdentIn('mysql', input.schema)}.${quoteIdentIn('mysql', input.table)}`} ` +
+    `(${[...(staging ? [staging.line, staging.mask] : []), ...pairs.map((p) => p.column)].map((c) => quoteIdentIn('mysql', c)).join(', ')}) VALUES\n`
 
   const reader: RecordReader = createReader(input.format, input.csv)
   const decoder = new TextDecoder('utf-8', { fatal: true })
@@ -96,7 +99,7 @@ export async function insertFileIntoTable(
   }
 
   const tupleOf = (rec: ReturnType<RecordReader['push']>[number]): string => {
-    const values: string[] = []
+    const values: string[] = staging ? [String(rec.line), "''"] : []
     if (Array.isArray(rec.values)) {
       const fields = rec.values
       if (fields.length !== input.sourceColumns.length) {
@@ -112,10 +115,11 @@ export async function insertFileIntoTable(
       })
     } else {
       const obj = rec.values
+      if (staging) values[1] = `'${pairs.map((p) => (obj[p.key] === undefined ? '1' : '0')).join('')}'`
       pairs.forEach((p, i) => {
         const v = obj[p.key]
         // a key the object doesn't have: the column's default, as if not listed
-        values.push(v === undefined ? 'DEFAULT' : v === null ? 'NULL' : convert[i](v))
+        values.push(v === undefined && !staging ? 'DEFAULT' : v === undefined ? 'NULL' : v === null ? 'NULL' : convert[i](v))
       })
     }
     return `(${values.join(', ')})`

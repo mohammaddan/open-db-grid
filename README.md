@@ -378,6 +378,17 @@ into the table with `COPY` in one transaction — if any row fails, nothing is a
 error names the file line and column. Inside an open transaction the import joins it. Imported
 ids move the table's sequence forward. About 1M rows in 2 s on a local server.
 
+**Rows that exist already**: besides adding rows or deleting the old ones first, an import can
+**update rows that exist and add new ones**, or **skip rows that exist**. The primary key or a unique
+key says which row is which. Only the columns imported from the file change; other columns, and rows
+that are not in the file, stay as they are. A NULL or empty cell overwrites the old value unless you
+tick **NULL in the file keeps the old value**; a key that a JSON object doesn't have never does. The
+summary counts rows added, updated, already the same and skipped. A row without a key, or the same key
+twice in the file, stops the import and names the lines. The file is loaded into a temporary table
+first, then matched in the same transaction, so a failed row or **Stop** changes nothing. This needs the
+`TEMP` privilege on PostgreSQL and `CREATE TEMPORARY TABLES` on MySQL, where the table must also have
+transactions (not MyISAM).
+
 **New table from a file**: right-click a schema, a database or its Tables folder → **New Table from
 File…** (or the command palette). The app reads the whole CSV, TSV or JSON file and suggests a table
 name, and for each column the narrowest type that changes no value: whole number, decimal, floating
@@ -506,7 +517,7 @@ npm run test:unit                    # 440 unit tests (no external deps)
 
 npm run db:up                        # dockerized PostgreSQL 16 on 127.0.0.1:54329
 npm run db:mysql:up                  # dockerized MySQL 8.4 on 127.0.0.1:33069
-npm run test:integration             # 541 tests: 187 PostgreSQL, 174 MySQL, 180 SQLite
+npm run test:integration             # 593 tests: 204 PostgreSQL, 192 MySQL, 197 SQLite
 npm run db:down
 npm run db:mysql:down
 
@@ -575,8 +586,9 @@ lists every action with its current keys.
 - SSH tunnels support password + key-file auth (no agent forwarding or 2FA prompts yet).
 - Query cancellation is statement-level; `pg_terminate_backend` is not
   exposed.
-- Import reads UTF-8 CSV/TSV/JSON, one file at a time; no Excel files, and it can't update rows
-  that are already there (upsert) yet. A new table from a file gets no foreign keys or auto-increment.
+- Import reads UTF-8 CSV/TSV/JSON, one file at a time; no Excel files. Updating existing rows needs a
+  primary or unique key on whole columns, and never deletes rows that the file doesn't have. Two rows that
+  swap a unique value (each takes the other's email) are refused as a duplicate. A new table from a file gets no foreign keys or auto-increment.
 - On MySQL, quitting the app (or a crash of it or the server) while a table is created from a file
   can leave the new table behind, empty: quitting waits at most 4 seconds for the cleanup.
 - Safe editing requires a single source table with a discoverable PK; CTEs/joins/aggregates/views
@@ -599,6 +611,5 @@ lists every action with its current keys.
 
 ## 12. Recommended next features
 
-1. **Update existing rows on import** (upsert): import only adds rows or replaces them all today.
-2. **Excel files** for import and export.
-3. **macOS and Windows packages** (signed), using the same auto-update pipeline.
+1. **Excel files** for import and export.
+2. **macOS and Windows packages** (signed), using the same auto-update pipeline.

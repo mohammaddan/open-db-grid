@@ -2,6 +2,7 @@
 // logic here. All identifiers (schema/table) are passed as parameters, never
 // concatenated into SQL text.
 
+import type { ImportKey } from '@shared/models/importData'
 import type { QueryResultRow } from 'pg'
 import type { ForeignKeyRef, RelationForeignKey } from '@shared/models/result'
 import type {
@@ -669,3 +670,23 @@ export async function searchTables(
   }))
 }
 
+
+/** keys an import can match rows by: whole unique indexes on plain columns */
+export async function importKeysPostgres(q: SqlClient, schema: string, table: string): Promise<ImportKey[]> {
+  const r = await q.query<ImportKey>(
+    `SELECT ic.relname AS name, i.indisprimary AS "primary",
+            (SELECT json_agg(a.attname ORDER BY k.ord)
+               FROM unnest(i.indkey::int2[]) WITH ORDINALITY AS k(attnum, ord)
+               JOIN pg_attribute a ON a.attrelid = i.indrelid AND a.attnum = k.attnum
+              -- INCLUDE columns (PostgreSQL 11) are not part of the key
+              WHERE k.ord <= COALESCE((to_jsonb(i) ->> 'indnkeyatts')::int, i.indnatts)) AS columns
+       FROM pg_index i
+       JOIN pg_class ic ON ic.oid = i.indexrelid
+       JOIN pg_class c ON c.oid = i.indrelid
+       JOIN pg_namespace n ON n.oid = c.relnamespace
+      WHERE n.nspname = $1 AND c.relname = $2 AND i.indisunique AND i.indisvalid AND i.indpred IS NULL AND i.indexprs IS NULL
+      ORDER BY i.indisprimary DESC, ic.relname`,
+    [schema, table]
+  )
+  return r.rows
+}

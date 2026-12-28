@@ -1,5 +1,5 @@
 // Import data into a table: pick a file, check the preview and column
-// mapping, choose append or replace, then watch progress. The import itself
+// mapping, choose what happens to rows that exist, then watch progress. The import itself
 // runs in main (all or nothing).
 
 import { useEffect, useMemo, useRef, useState } from 'react'
@@ -18,7 +18,8 @@ import type {
   CsvOptions,
   ImportFile,
   ImportFormat,
-  ImportMode,
+  ImportKey,
+  ImportMerged,
   ImportPreview,
   ImportProgress,
   ImportResult
@@ -44,6 +45,18 @@ const errorText = (err: unknown): string =>
   err && typeof err === 'object' && 'message' in err ? String((err as { message: unknown }).message) : String(err)
 
 type Phase = 'setup' | 'running' | 'done'
+/** what happens to rows that are in the table already */
+type Existing = 'add' | 'replace' | 'update' | 'skip'
+
+const count = (n: number, what: string): string => `${n.toLocaleString()} ${what}`
+
+function summary(m: ImportMerged): string {
+  const parts = [count(m.added, 'added')]
+  if (m.updated || !m.skipped) parts.push(count(m.updated, 'updated'))
+  if (m.unchanged) parts.push(count(m.unchanged, 'already the same'))
+  if (m.skipped) parts.push(count(m.skipped, 'skipped'))
+  return parts.join(', ')
+}
 
 export function ImportDialog(): JSX.Element | null {
   const req = useUiStore((s) => s.importDialog)
@@ -68,7 +81,12 @@ function ImportDialogBody(props: {
   const [preview, setPreview] = useState<ImportPreview | null>(null)
   const [tableColumns, setTableColumns] = useState<ImportTargetColumn[] | null>(null)
   const [mapping, setMapping] = useState<Array<string | null>>([])
-  const [mode, setMode] = useState<ImportMode>('append')
+  const [existing, setExisting] = useState<Existing>('add')
+  const [keys, setKeys] = useState<ImportKey[] | null>(null)
+  const [keyName, setKeyName] = useState<string | null>(null)
+  const [keepWhenNull, setKeepWhenNull] = useState(false)
+  /** counts how often the columns were matched from scratch */
+  const [matchedAnew, setMatchedAnew] = useState(0)
   const [loading, setLoading] = useState(false)
   const [error, setError] = useState<string | null>(null)
   const [phase, setPhase] = useState<Phase>('setup')
@@ -100,6 +118,14 @@ function ImportDialogBody(props: {
         )
       )
       .catch((err) => setError('Could not read the table columns: ' + errorText(err)))
+  }, [connectionId, target])
+
+  // the keys that say which row is which; without one, rows can only be added or replaced
+  useEffect(() => {
+    void window.api.import
+      .keys(connectionId, target)
+      .then(setKeys)
+      .catch((err) => setError('Could not read the keys of the table: ' + errorText(err)))
   }, [connectionId, target])
 
   // progress events for this import
@@ -148,9 +174,61 @@ function ImportDialogBody(props: {
   // re-match columns whenever the file's columns or the table change
   const sourceKey = preview ? preview.columns.join('\u0000') : ''
   useEffect(() => {
-    if (preview && tableColumns) setMapping(autoMapColumns(preview.columns, tableColumns))
+    if (preview && tableColumns) {
+      setMapping(autoMapColumns(preview.columns, tableColumns))
+      setMatchedAnew((n) => n + 1)
+    }
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [sourceKey, tableColumns])
+
+  const matching = existing === 'update' || existing === 'skip'
+  const usableKeys = (keys ?? []).filter((k) => !k.columns.some((c) => tableColumns?.find((t) => t.name === c)?.generated))
+  const inFile = (k: ImportKey, m: Array<string | null>): boolean => k.columns.every((c) => m.includes(c))
+  const key = usableKeys.find((k) => k.name === keyName) ?? null
+  /** primary-key columns that matched rows would get a new value for */
+  const idsChanged =
+    existing === 'update' && key ? (keys?.find((k) => k.primary)?.columns ?? []).filter((c) => mapping.includes(c) && !key.columns.includes(c)) : []
+  const keyMissing = matching && key ? key.columns.filter((c) => !mapping.includes(c)) : []
+
+  /** ids the database numbers itself are left out when rows are added, but here they say which row is meant */
+  const withKey = (k: ImportKey, m: Array<string | null>): Array<string | null> => {
+    if (!preview || !tableColumns || inFile(k, m)) return m
+    const found = autoMapColumns(preview.columns, tableColumns.filter((c) => k.columns.includes(c.name)).map((c) => ({ ...c, identity: undefined })))
+    return m.map((v, i) => v ?? (found[i] !== null && !m.includes(found[i]) ? found[i] : null))
+  }
+  /** mapped only because they are the key: left out again when rows are just added */
+  const forKey = useRef(new Set<string>())
+  const mapKey = (k: ImportKey): void => {
+    // an id that was only there as the key before must not become a value to write
+    const before = mapping.map((c) => (c !== null && forKey.current.has(c) && !k.columns.includes(c) ? null : c))
+    const next = withKey(k, before)
+    forKey.current = new Set([
+      ...[...forKey.current].filter((c) => k.columns.includes(c)),
+      ...next.filter((c, i): c is string => c !== null && before[i] === null)
+    ])
+    setMapping(next)
+  }
+  const chooseKey = (k: ImportKey): void => {
+    setKeyName(k.name)
+    mapKey(k)
+  }
+  const chooseExisting = (next: Existing): void => {
+    setExisting(next)
+    if (next === 'add' || next === 'replace') {
+      const drop = new Set(forKey.current)
+      forKey.current.clear()
+      if (drop.size) setMapping((m) => m.map((c) => (c !== null && drop.has(c) ? null : c)))
+      return
+    }
+    if (usableKeys.length === 0) return
+    chooseKey(key ?? usableKeys.find((k) => inFile(k, withKey(k, mapping))) ?? usableKeys[0])
+  }
+  // another file or other options: its columns were matched anew
+  useEffect(() => {
+    forKey.current.clear()
+    if (matching && key) mapKey(key)
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [matchedAnew])
 
   const missing = useMemo(
     () => (tableColumns ? missingRequiredColumns(mapping, tableColumns) : []),
@@ -183,7 +261,8 @@ function ImportDialogBody(props: {
         target,
         sourceColumns: preview.columns,
         mapping,
-        mode
+        mode: existing === 'replace' ? 'replace' : 'append',
+        match: matching && key ? { key: key.columns, existing: existing === 'skip' ? 'skip' : 'update', keepWhenNull } : undefined
       })
       setResult(res)
       setPhase('done')
@@ -209,19 +288,21 @@ function ImportDialogBody(props: {
 
   const confirmAndStart = (): void => {
     const name = `${target.schema}.${target.table}`
-    const needsConfirm = mode === 'replace' ? confirmDangerous || conn?.production : conn?.production
+    const needsConfirm = existing === 'replace' ? confirmDangerous || conn?.production : conn?.production
     if (!needsConfirm) {
       void start()
       return
     }
     useUiStore.getState().requestConfirm({
-      title: mode === 'replace' ? `Delete all rows in ${name} first?` : `Import into ${name} on a production connection?`,
+      title: existing === 'replace' ? `Delete all rows in ${name} first?` : `Import into ${name} on a production connection?`,
       message:
-        mode === 'replace'
+        existing === 'replace'
           ? 'Every existing row is deleted, then the file is imported. If anything fails, nothing changes.'
-          : 'Rows from the file are added to the table. If anything fails, nothing changes.',
+          : existing === 'update'
+            ? `Rows with the same ${key?.columns.join(', ')} are overwritten with the file's values, and new rows are added. If anything fails, nothing changes.`
+            : 'Rows from the file are added to the table. If anything fails, nothing changes.',
       detail: conn?.production ? `Connection "${conn.name}" is marked as production.` : undefined,
-      confirmLabel: mode === 'replace' ? 'Delete and import' : 'Import',
+      confirmLabel: existing === 'replace' ? 'Delete and import' : existing === 'update' ? 'Update and import' : 'Import',
       danger: true,
       onConfirm: () => void start()
     })
@@ -236,8 +317,9 @@ function ImportDialogBody(props: {
     onClose()
   }
 
+  const merging = progress?.merging
   const pct =
-    progress && progress.totalBytes > 0 ? Math.min(100, Math.round((progress.bytesRead / progress.totalBytes) * 100)) : 0
+    merging ?? (progress && progress.totalBytes > 0 ? Math.min(100, Math.round((progress.bytesRead / progress.totalBytes) * 100)) : 0)
   const canStart =
     phase === 'setup' &&
     !!preview &&
@@ -245,7 +327,8 @@ function ImportDialogBody(props: {
     mappedCount > 0 &&
     !loading &&
     !readOnly &&
-    !!tableColumns
+    !!tableColumns &&
+    (!matching || (!!key && keyMissing.length === 0))
   const usable = (tableColumns ?? []).filter((c) => !c.generated)
 
   return (
@@ -280,9 +363,10 @@ function ImportDialogBody(props: {
             <div className="import-done">
               <CheckCircle2 size={28} className="import-done-icon" />
               <div className="import-done-title">
-                Imported {result.rows.toLocaleString()} row{result.rows === 1 ? '' : 's'} in{' '}
+                {result.merged ? 'Read' : 'Imported'} {result.rows.toLocaleString()} row{result.rows === 1 ? '' : 's'} in{' '}
                 {(result.durationMs / 1000).toFixed(1)} s
               </div>
+              {result.merged && <div className="import-merged">{summary(result.merged)}</div>}
               {result.deletedRows !== undefined && (
                 <div className="settings-hint">{result.deletedRows.toLocaleString()} existing rows were deleted first.</div>
               )}
@@ -298,7 +382,7 @@ function ImportDialogBody(props: {
               ))}
               {result.inTransaction && (
                 <div className="import-banner">
-                  <AlertTriangle size={14} /> Not saved yet: commit the open transaction to keep these rows.
+                  <AlertTriangle size={14} /> Not saved yet: commit the open transaction to keep the changes.
                 </div>
               )}
             </div>
@@ -423,12 +507,15 @@ function ImportDialogBody(props: {
                   <div className="settings-hint">
                     Showing the first {Math.min(PREVIEW_SHOWN, preview.rows.length)} rows
                     {preview.truncated ? ' of the file' : ''}. Table columns you don't fill get their default
-                    {preview.format !== 'csv' ? '; a missing key imports as NULL' : ''}.
+                    {preview.format === 'csv' ? '' : existing === 'update' ? '; a key that a row doesn’t have leaves the old value' : '; a missing key imports as NULL'}.
                   </div>
                   {missing.length > 0 && (
                     <div className="import-banner error">
                       <AlertTriangle size={14} /> Required column{missing.length > 1 ? 's' : ''} without a value or
-                      default: {missing.join(', ')}. The import will fail unless you map {missing.length > 1 ? 'them' : 'it'}.
+                      default: {missing.join(', ')}.{' '}
+                      {matching
+                        ? 'Rows that are not in the table yet can not be added, and the import fails if there are any.'
+                        : `The import will fail unless you map ${missing.length > 1 ? 'them' : 'it'}.`}
                     </div>
                   )}
 
@@ -438,23 +525,87 @@ function ImportDialogBody(props: {
                       <input
                         type="radio"
                         name="import-mode"
-                        checked={mode === 'append'}
+                        checked={existing === 'add'}
                         disabled={phase === 'running'}
-                        onChange={() => setMode('append')}
+                        onChange={() => chooseExisting('add')}
                       />
                       Keep them and add the file's rows
                     </label>
+                    {(['update', 'skip'] as const).map((choice) => (
+                      <label className="check" key={choice}>
+                        <input
+                          type="radio"
+                          name="import-mode"
+                          checked={existing === choice}
+                          disabled={phase === 'running' || usableKeys.length === 0}
+                          onChange={() => chooseExisting(choice)}
+                        />
+                        {choice === 'update' ? 'Update rows that exist, add new ones' : 'Skip rows that exist, add new ones'}
+                      </label>
+                    ))}
                     <label className="check">
                       <input
                         type="radio"
                         name="import-mode"
-                        checked={mode === 'replace'}
+                        checked={existing === 'replace'}
                         disabled={phase === 'running'}
-                        onChange={() => setMode('replace')}
+                        onChange={() => chooseExisting('replace')}
                       />
                       Delete them first
                     </label>
                   </div>
+                  {keys !== null && usableKeys.length === 0 && (
+                    <div className="settings-hint">
+                      This table has no primary or unique key, so the app can't tell which rows exist already.
+                    </div>
+                  )}
+                  {matching && key && (
+                    <div className="import-options">
+                      <label>
+                        Same row when equal
+                        <select
+                          value={key.name}
+                          disabled={phase === 'running'}
+                          onChange={(e) => chooseKey(usableKeys.find((k) => k.name === e.target.value)!)}
+                        >
+                          {usableKeys.map((k) => (
+                            <option key={k.name} value={k.name}>
+                              {k.columns.join(', ')} {k.primary ? '(primary key)' : '(unique)'}
+                            </option>
+                          ))}
+                        </select>
+                      </label>
+                      {existing === 'update' && (
+                        <label className="check" title="Otherwise a NULL in the file overwrites the value in the table">
+                          <input
+                            type="checkbox"
+                            checked={keepWhenNull}
+                            disabled={phase === 'running'}
+                            onChange={(e) => setKeepWhenNull(e.target.checked)}
+                          />
+                          NULL in the file keeps the old value
+                        </label>
+                      )}
+                    </div>
+                  )}
+                  {idsChanged.length > 0 && (
+                    <div className="import-banner">
+                      <AlertTriangle size={14} /> The primary key ({idsChanged.join(', ')}) of rows that exist will be changed to the file's value.
+                      Skip that column to keep it.
+                    </div>
+                  )}
+                  {keyMissing.length > 0 && (
+                    <div className="import-banner error">
+                      <AlertTriangle size={14} /> Choose the file's column for {keyMissing.join(', ')} above: it says which row is which.
+                    </div>
+                  )}
+                  {existing === 'update' && key && keyMissing.length === 0 && (
+                    <div className="settings-hint">
+                      Only the columns imported here change
+                      {keepWhenNull ? '' : ', and a NULL or empty cell in the file overwrites the old value'}. Rows that are not in the file stay as
+                      they are.
+                    </div>
+                  )}
                 </>
               )}
 
@@ -464,8 +615,13 @@ function ImportDialogBody(props: {
                     <span style={{ width: `${pct}%` }} />
                   </div>
                   <span className="settings-hint inline">
-                    {pct}% · {progress.rows.toLocaleString()} rows · {formatBytes(progress.bytesRead)} of{' '}
-                    {formatBytes(progress.totalBytes)}
+                    {merging !== undefined ? (
+                      `Matching with the table · ${pct}% · ${progress.rows.toLocaleString()} rows in the file`
+                    ) : (
+                      <>
+                        {pct}% · {progress.rows.toLocaleString()} rows · {formatBytes(progress.bytesRead)} of {formatBytes(progress.totalBytes)}
+                      </>
+                    )}
                   </span>
                 </div>
               )}
@@ -481,7 +637,7 @@ function ImportDialogBody(props: {
 
         <div className="settings-footer">
           <span className="settings-hint inline">
-            {phase === 'setup' ? 'All or nothing: if any row fails, no rows are added.' : ''}
+            {phase === 'setup' ? 'All or nothing: if any row fails, nothing changes.' : ''}
           </span>
           <div className="spacer" />
           {phase === 'setup' && (

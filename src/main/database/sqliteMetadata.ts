@@ -3,6 +3,7 @@
 // A "schema" in the shared models is a database of the connection: "main" is
 // the file itself, "temp" its temporary tables, others come from ATTACH.
 
+import type { ImportKey } from '@shared/models/importData'
 import type {
   ExplorerNode,
   ExploreSource,
@@ -369,4 +370,28 @@ export async function sqliteEstimateRows(c: SqliteConn, schema: string, table: s
   const rows = await sqliteRows<{ stat: string }>(c, `SELECT stat FROM ${q(schema)}.sqlite_stat1 WHERE tbl = ? COLLATE NOCASE`, [table])
   const n = Math.max(...rows.map((r) => Number(String(r.stat).split(' ')[0])).filter(Number.isFinite))
   return Number.isFinite(n) ? n : undefined
+}
+
+/** keys an import can match rows by: whole unique indexes on plain columns, and the rowid's own column */
+export async function sqliteImportKeys(c: SqliteConn, schema: string, table: string): Promise<ImportKey[]> {
+  const { pk } = await sqliteTable(c, schema, table)
+  const list = await sqliteRows<{ name: string; origin: string; partial: number }>(
+    c,
+    `SELECT name, origin, partial FROM pragma_index_list(?, ?) WHERE "unique" = 1 ORDER BY origin <> 'pk', name`,
+    [table, schema]
+  )
+  const keys: ImportKey[] = []
+  for (const i of list) {
+    if (i.partial) continue
+    const parts = await sqliteRows<{ name: string | null; coll: string }>(
+      c,
+      'SELECT name, coll FROM pragma_index_xinfo(?, ?) WHERE key = 1 ORDER BY seqno',
+      [i.name, schema]
+    )
+    if (parts.length === 0 || parts.some((p) => p.name === null)) continue
+    keys.push({ name: i.name, columns: parts.map((p) => p.name!), primary: i.origin === 'pk', collations: parts.map((p) => p.coll) })
+  }
+  // INTEGER PRIMARY KEY has no index of its own
+  if (pk.length && !keys.some((k) => k.primary)) keys.unshift({ name: 'PRIMARY KEY', columns: pk, primary: true, collations: pk.map(() => 'BINARY') })
+  return keys
 }

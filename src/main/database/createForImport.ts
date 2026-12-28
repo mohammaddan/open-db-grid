@@ -28,6 +28,6 @@ export const nameTaken = (input: CopyFileInput, info: QueryErrorInfo): DatabaseE
 
 export const importCancelled = (input: CopyFileInput): DatabaseError =>
   new DatabaseError({
-    message: input.create ? 'Stopped. The table was not created.' : 'Import cancelled. No rows were added.',
+    message: input.create ? 'Stopped. The table was not created.' : input.match ? 'Stopped. Nothing was changed.' : 'Import cancelled. No rows were added.',
     code: 'ODG_IMPORT_CANCELLED'
   })
