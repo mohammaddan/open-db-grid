@@ -3,6 +3,24 @@
 What changed in each version. The release pages on GitHub are filled from this file:
 every version needs its own `## [version] - date` section before it is tagged.
 
+## [0.34.0] - 2026-12-29
+
+### Added
+- **Export several tables at once:** right-click a schema, a database or its Tables folder and choose **Export Tables…**. Pick the tables, CSV, TSV or JSON, and a folder; each table gets its own file.
+- All tables are read as of the same moment. Files that exist are replaced only after you agree, a table that can't be read is named and skipped, and Stop keeps the files that are finished.
+- **Copy to the clipboard:** the CSV, JSON and TSV buttons now offer the clipboard as well as a file, on PostgreSQL, MySQL and SQLite, up to 50 MB.
+
+### Changed
+- The CSV, JSON and TSV buttons always open a menu, so saving to a file takes one more click.
+
+### Fixed
+- **Materialized Views** in the PostgreSQL explorer now lists the materialized views.
+
+### Good to know
+- Exporting several tables is refused while your own transaction is open on that connection.
+- MySQL tables without transactions (MyISAM) can't be read as of the same moment; the summary names them.
+- On PostgreSQL, `TRUNCATE`, `DROP` and `ALTER` of the chosen tables wait until the export ends.
+
 ## [0.33.0] - 2026-12-29
 
 ### Added
