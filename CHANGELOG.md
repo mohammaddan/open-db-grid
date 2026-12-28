@@ -3,6 +3,22 @@
 What changed in each version. The release pages on GitHub are filled from this file:
 every version needs its own `## [version] - date` section before it is tagged.
 
+## [0.35.0] - 2026-12-29
+
+### Added
+- **Create a table from a file:** right-click a schema, a database or its Tables folder and choose **New Table from File…**, or use the command palette. Works with CSV, TSV and JSON files on PostgreSQL, MySQL and SQLite.
+- The app reads the whole file and suggests a table name, column types and a primary key. You can rename or skip columns, change types and the key, and read the `CREATE TABLE` before anything runs.
+- Values that a type would change stay text, such as `00123`, very long numbers and dates like `03/04/2025`. When a single value made a column text, the dialog names its line.
+- It is all or nothing: after a failed row or Stop there is no new table. An existing table is never replaced.
+
+### Fixed
+- SQLite could show a table's old column names after another program had made the table again.
+- Very long numbers in JSON files were rounded on import.
+
+### Good to know
+- MySQL saves `CREATE TABLE` at once, so the app removes the table it made when the import fails. It can't start while your own transaction is open, and quitting the app in the middle can leave the new table behind, empty.
+- JSON can be chosen as a column type on PostgreSQL and MySQL but isn't suggested, because a database may reorder its keys.
+
 ## [0.34.0] - 2026-12-29
 
 ### Added
