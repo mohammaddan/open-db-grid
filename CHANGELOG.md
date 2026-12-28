@@ -3,6 +3,21 @@
 What changed in each version. The release pages on GitHub are filled from this file:
 every version needs its own `## [version] - date` section before it is tagged.
 
+## [0.33.0] - 2026-12-29
+
+### Added
+- **One transaction for MySQL:** Run All can run a script that changes data as one transaction, so everything is saved or nothing is. `-- @block` lines work too, and so does running it inside your open transaction.
+- The app says so when MySQL ended the transaction itself (a deadlock, or a procedure with its own `COMMIT`), and when changes to MyISAM tables could not be undone.
+
+### Changed
+- While a script runs in your open MySQL transaction, other tabs on that connection wait for it. If the transaction is gone by then, what waited is not run.
+
+### Fixed
+- A MySQL tab could hang when you pressed Commit or Rollback while its statement was waiting for an export in the same transaction.
+
+### Good to know
+- MySQL saves table changes (`CREATE`, `ALTER`, `DROP`, `TRUNCATE`) at once, so a script with one of those is refused before anything runs. Turn off **One txn** for it.
+
 ## [0.32.0] - 2026-12-28
 
 ### Added
