@@ -18,6 +18,7 @@ import { ImportDialog } from './components/ImportDialog'
 import { TableDesigner } from './components/TableDesigner'
 import { SchemaDiffDialog } from './components/SchemaDiffDialog'
 import { ExportTablesDialog } from './components/ExportTablesDialog'
+import { TableFromFileDialog } from './components/TableFromFileDialog'
 import { useConnectionsStore } from './state/connections'
 import { useSettingsStore } from './state/settings'
 import { useUpdatesStore } from './state/updates'
@@ -92,6 +93,7 @@ export function App(): JSX.Element {
       <TableDesigner />
       <SchemaDiffDialog />
       <ExportTablesDialog />
+      <TableFromFileDialog />
       <ConfirmDialog />
       <PromptDialog />
       <Toasts />

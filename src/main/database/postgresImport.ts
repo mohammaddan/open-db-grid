@@ -18,6 +18,7 @@ import {
   type ImportFormat,
   type RecordReader
 } from '@shared/import/parse'
+import type { NewTable } from '@shared/import/newTable'
 import { DatabaseError, toQueryErrorInfo } from './errors'
 
 export interface CopyFileInput {
@@ -29,6 +30,8 @@ export interface CopyFileInput {
   table: string
   sourceColumns: string[]
   mapping: Array<string | null>
+  /** make this table first, in the same transaction where the engine can */
+  create?: NewTable
 }
 
 export interface CopyFileHooks {

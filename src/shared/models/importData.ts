@@ -1,9 +1,10 @@
 // Data import (file → table) shared between main and renderer.
 
 import type { CsvOptions, ImportFormat } from '@shared/import/parse'
+import type { FileScan, NewTable } from '@shared/import/newTable'
 import type { BrowseTarget } from './explorer'
 
-export type { CsvOptions, ImportFormat }
+export type { CsvOptions, ImportFormat, FileScan, NewTable }
 
 /** a file the user picked; main keeps the path, the renderer only holds the token */
 export interface ImportFile {
@@ -32,6 +33,14 @@ export interface ImportPreview {
   warning?: string
 }
 
+/** reads the whole file to find out what its columns hold; progress and Stop use scanId like an import's */
+export interface ImportScanRequest {
+  scanId: string
+  token: string
+  format: ImportFormat
+  csv: CsvOptions
+}
+
 export type ImportMode = 'append' | 'replace'
 
 export interface ImportRequest {
@@ -47,6 +56,8 @@ export interface ImportRequest {
   /** per source column: table column to fill, or null to skip */
   mapping: Array<string | null>
   mode: ImportMode
+  /** make the target first; it goes again when the import fails or is stopped */
+  create?: NewTable
 }
 
 export interface ImportProgress {

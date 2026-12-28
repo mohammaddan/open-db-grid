@@ -12,7 +12,7 @@ import type { SafeEditPlan, RowChanges } from '@shared/models/explorer'
 import type { ApplyDesignRequest } from '@shared/design/tableDesign'
 import type { AppSettings, SettingsPatch } from '@shared/models/settings'
 import type { UpdateState } from '@shared/models/updates'
-import type { ImportPreviewRequest, ImportProgress, ImportRequest } from '@shared/models/importData'
+import type { ImportScanRequest, ImportPreviewRequest, ImportProgress, ImportRequest } from '@shared/models/importData'
 import type { SavedQuery } from '@shared/models/history'
 
 /**
@@ -131,6 +131,7 @@ const api: RendererApi = {
   import: {
     pickFile: () => call(IPC.importPickFile),
     preview: (req: ImportPreviewRequest) => call(IPC.importPreview, req),
+    scan: (req: ImportScanRequest) => call(IPC.importScan, req),
     run: (req: ImportRequest) => call(IPC.importRun, req),
     cancel: (importId: string) => call(IPC.importCancel, importId),
     onProgress: (callback: (p: ImportProgress) => void) => {

@@ -31,6 +31,7 @@ import type { SchemaSnapshot } from '@shared/diff/snapshot'
 import { designFingerprint } from '@shared/design/tableDesign'
 import type { ApplyDesignRequest, ApplyDesignResult, LoadedTableDesign, StatementSession } from '@shared/design/tableDesign'
 import { ImportCancelled, insertFileIntoTable } from './mysqlImport'
+import { createSqlFor, importCancelled, nameTaken } from './createForImport'
 import type { CopyFileInput } from './postgresImport'
 import { ImportParseError } from '@shared/import/parse'
 import type { ImportResult } from '@shared/models/importData'
@@ -151,6 +152,8 @@ interface DesignJob {
 
 /** Stop pressed: SLEEP and BENCHMARK end normally on KILL QUERY, so say it here */
 interface ImportJob {
+  /** a table is made for it: resolves once that is filled or gone again */
+  cleaned?: Promise<void>
   cancelled: boolean
   /** committing or rolling back: a cancel no longer applies */
   finishing: boolean
@@ -225,6 +228,15 @@ interface CountJob {
 // ---------------------------------------------------------------------------
 // A result read row by row, paused between pages
 // ---------------------------------------------------------------------------
+
+/** how long a failed import waits for others to let go of the table it made */
+const DROP_CREATED_WAIT_S = 5
+const ER_TABLE_EXISTS = 1050
+const CREATE_IN_TXN = (): DatabaseError =>
+  new DatabaseError({
+    message: 'A transaction is open on this connection, and creating a table in MySQL would commit it. Commit or roll back first.',
+    code: 'ODG_CREATE_TXN'
+  })
 
 /** how long an export of several tables waits for one that is locked */
 const EXPORT_LOCK_WAIT_S = 5
@@ -2058,16 +2070,39 @@ export class MysqlDriverSession implements DriverSession {
       throw new DatabaseError({ message: 'This connection is read-only — importing data is not allowed.', sqlState: '25006' })
     }
     const startedAt = Date.now()
+    const createSql = createSqlFor('mysql', input)
+    if (createSql && (this.txnLease || this.beginning)) throw CREATE_IN_TXN()
     const job: ImportJob = { cancelled: false, finishing: false }
     this.imports.set(importId, job)
-    const lease = await this.checkout()
+    let ended = (): void => undefined
+    if (createSql) job.cleaned = new Promise<void>((resolve) => (ended = resolve))
+    let lease: Lease
+    try {
+      lease = await this.checkout()
+    } catch (err) {
+      this.imports.delete(importId)
+      ended()
+      throw err
+    }
     const inUserTxn = !lease.owned
+    /** this import made the table, and nothing is saved in it yet */
+    let created = false
     let begun = false
     let broken = false
     let restoreMode: string | undefined
-    const cancelled = (): DatabaseError =>
-      new DatabaseError({ message: 'Import cancelled. No rows were added.', code: 'ODG_IMPORT_CANCELLED' })
+    const cancelled = (): DatabaseError => importCancelled(input)
     try {
+      if (createSql) {
+        // one was opened while this waited: CREATE TABLE would commit it
+        if (inUserTxn) throw CREATE_IN_TXN()
+        if (job.cancelled) throw cancelled()
+        try {
+          await run(lease.conn, createSql)
+        } catch (err) {
+          throw (err as { errno?: number }).errno === ER_TABLE_EXISTS ? nameTaken(input, toMysqlError(err)) : err
+        }
+        created = true
+      }
       const columns = await mysqlColumns(this.q(lease), input.schema, input.table)
       if (columns.length === 0) throw new DatabaseError({ message: `Table ${input.schema}.${input.table} was not found.` })
       const byName = new Map(columns.map((c) => [c.name, c]))
@@ -2116,8 +2151,10 @@ export class MysqlDriverSession implements DriverSession {
       if (job.cancelled) throw cancelled()
       await run(lease.conn, inUserTxn ? 'RELEASE SAVEPOINT odg_import' : 'COMMIT')
       begun = false
+      created = false
       this.browseCounts.clear()
       this.tableKeys.clear()
+      if (createSql) this.metadataCache.clear()
       if (!inUserTxn) {
         // fresh row estimates for the table tab; ANALYZE TABLE commits, so only here
         await run(lease.conn, `ANALYZE TABLE ${qualified}`).catch(() => undefined)
@@ -2139,6 +2176,13 @@ export class MysqlDriverSession implements DriverSession {
           broken = true
         }
       }
+      if (created && !(await this.dropCreated(lease, broken, input))) {
+        const why = job.cancelled ? 'Stopped' : err instanceof Error ? err.message : toMysqlError(err).message
+        throw new DatabaseError({
+          message: `${why}\nThe table ${input.schema}.${input.table} was created for this import and could not be removed again. Delete it yourself.`,
+          code: 'ODG_IMPORT_LEFT_TABLE'
+        })
+      }
       if (job.cancelled || err instanceof ImportCancelled) throw cancelled()
       if (err instanceof DatabaseError) throw err
       if (err instanceof ImportParseError) throw new DatabaseError({ message: err.message, code: 'ODG_IMPORT_PARSE' })
@@ -2153,7 +2197,8 @@ export class MysqlDriverSession implements DriverSession {
       throw new DatabaseError({ ...info, message })
     } finally {
       this.imports.delete(importId)
-      if (restoreMode !== undefined && !broken) {
+      // a dirty connection is thrown away, and may be closed already
+      if (restoreMode !== undefined && !broken && !(lease.owned && lease.dirty)) {
         await run(lease.conn, `SET SESSION sql_mode = ${quoteLiteralIn('mysql', restoreMode)}`).catch(() => {
           // a connection left in another mode must not be reused as it is
           if (lease.owned) lease.dirty = true
@@ -2162,6 +2207,40 @@ export class MysqlDriverSession implements DriverSession {
       }
       if (inUserTxn && broken) this.dropTxn(true)
       lease.release(broken)
+      ended()
+    }
+  }
+
+  /**
+   * MySQL saves CREATE TABLE at once, so a failed import takes its table away
+   * again: only called for one that this import made itself.
+   */
+  private async dropCreated(lease: Lease, broken: boolean, input: CopyFileInput): Promise<boolean> {
+    const sql = `DROP TABLE IF EXISTS ${qualifiedName('mysql', input.schema, input.table)}`
+    const drop = async (c: PoolConnection): Promise<void> => {
+      await run(c, `SET SESSION lock_wait_timeout = ${DROP_CREATED_WAIT_S}`)
+      await run(c, sql)
+    }
+    this.metadataCache.clear()
+    if (!broken) {
+      lease.dirty = true
+      const done = await drop(lease.conn).then(
+        () => true,
+        () => false
+      )
+      if (done) return true
+    }
+    // the connection is gone, and with it what it held of the table
+    lease.release(true)
+    const c = mysql.createConnection({ ...this.options, connectionLimit: undefined, maxIdle: undefined, idleTimeout: undefined } as never) as unknown as PoolConnection
+    c.on('error', () => undefined)
+    try {
+      await drop(c)
+      return true
+    } catch {
+      return false
+    } finally {
+      hangUp(c)
     }
   }
 
@@ -2401,6 +2480,11 @@ export class MysqlDriverSession implements DriverSession {
     if (this.sweeper) clearInterval(this.sweeper)
     for (const job of this.countJobs.values()) job.cancelled = true
     this.countJobs.clear()
+    // a table made for an import that now ends has to go before the connections do
+    const creating = [...this.imports].filter(([, job]) => job.cleaned)
+    await Promise.all(
+      creating.map(([id, job]) => within(this.cancelImport(id).then(() => job.cleaned), DISPOSE_TIMEOUT_MS + DROP_CREATED_WAIT_S * 1000))
+    )
     // stop what runs, then close every connection: the server rolls back what was open
     const running = [...this.inFlight.values()].filter((f) => f.threadId)
     await Promise.all(running.map((f) => within(this.kill(f.threadId), DISPOSE_TIMEOUT_MS)))

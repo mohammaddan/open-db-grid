@@ -6348,3 +6348,74 @@ button.status-item.update-notice:hover {
   flex-shrink: 0;
   display: inline-flex;
 }
+
+/* new table from a file */
+.new-table-name {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  font-size: 12px;
+  color: var(--fg-muted);
+}
+.new-table-name input {
+  flex: 1;
+  min-width: 0;
+}
+.new-table-columns {
+  max-height: 38vh;
+  overflow: auto;
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  flex-shrink: 0;
+}
+.new-table-columns table {
+  width: 100%;
+  border-collapse: collapse;
+  font-size: 12px;
+}
+.new-table-columns th {
+  position: sticky;
+  top: 0;
+  z-index: 1;
+  background: var(--panel-bg-alt);
+  text-align: left;
+  font-weight: 500;
+  color: var(--fg-muted);
+  padding: 5px 8px;
+}
+.new-table-columns td {
+  padding: 3px 8px;
+  border-top: 1px solid var(--border);
+}
+.new-table-columns tr.skipped td:not(:first-child) {
+  opacity: 0.45;
+}
+.new-table-columns td input:not([type='checkbox']) {
+  width: 100%;
+  min-width: 130px;
+}
+.new-table-sample {
+  max-width: 260px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  color: var(--fg-muted);
+}
+.new-table-note {
+  color: var(--fg-dim);
+  font-size: 11.5px;
+}
+.new-table-note.bad {
+  color: var(--danger);
+}
+.new-table-sql {
+  margin: 0;
+  max-height: 180px;
+  overflow: auto;
+  flex-shrink: 0;
+  padding: 8px 10px;
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  font-size: 11.5px;
+  user-select: text;
+}

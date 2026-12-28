@@ -16,6 +16,7 @@ import {
   X,
   Database,
   Download,
+  FileUp,
   Eye,
   Bookmark,
   ShieldCheck,
@@ -54,6 +55,7 @@ const PALETTE_ACTIONS: ActionId[] = [
   'toggleOneTransaction',
   'editTable',
   'newTable',
+  'tableFromFile',
   'compareSchemas',
   'exportTables',
   'openPlan',
@@ -68,6 +70,7 @@ const ACTION_FEATURE: Partial<Record<ActionId, EngineFeature>> = {
   toggleOneTransaction: 'scriptTransaction',
   editTable: 'designer',
   newTable: 'designer',
+  tableFromFile: 'import',
   compareSchemas: 'diff'
 }
 
@@ -91,6 +94,7 @@ const ACTION_ICONS: Record<string, ReactNode> = {
   toggleOneTransaction: <Layers size={14} />,
   editTable: <Pencil size={14} />,
   newTable: <TableProperties size={14} />,
+  tableFromFile: <FileUp size={14} />,
   compareSchemas: <GitCompare size={14} />,
   exportTables: <Download size={14} />,
   openPlan: <GitFork size={14} />,

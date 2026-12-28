@@ -4,6 +4,7 @@ import { join } from 'node:path'
 import { describe, expect, it } from 'vitest'
 import { adminConnection, connectMysql, mysqlAvailable } from './mysqlHelpers'
 import { BIG_ROWS, exportCases } from './exportCases'
+import { newTableCases } from './newTableCases'
 import { ET_ROWS, exportTablesCases } from './exportTablesCases'
 
 const hasMysql = await mysqlAvailable()
@@ -72,4 +73,72 @@ describe.skipIf(!hasMysql)('export of several tables (MySQL)', () => {
       await admin(['DROP TABLE et_isam'])
     }
   }, 20_000)
+})
+
+describe.skipIf(!hasMysql)('new table from a file (MySQL)', () => {
+  const t = newTableCases({ dialect: 'mysql', schema: 'odg_test', connect: () => connectMysql(), admin })
+
+  it('refuses inside a transaction, which it would commit', async () => {
+    await admin(['DROP TABLE IF EXISTS nt_mine', 'CREATE TABLE nt_mine (id INT PRIMARY KEY) ENGINE=InnoDB'])
+    const s = t.session()
+    await s.execute('START TRANSACTION')
+    await s.execute('INSERT INTO nt_mine VALUES (1)')
+    expect(await t.failure(t.create('id\n1\n', 'nt_new'))).toMatchObject({ code: 'ODG_CREATE_TXN' })
+    await s.execute('ROLLBACK')
+    expect(await t.count('nt_mine')).toBe(0)
+    expect(await t.exists('nt_new')).toBe(false)
+    await admin(['DROP TABLE nt_mine'])
+  })
+
+  it('removes the table when the server ends the connection halfway', async () => {
+    let killed: Promise<unknown> | undefined
+    const err = await t.failure(
+      t.create(t.big(), 'nt_new', {
+        onProgress: () => {
+          killed ??= (async () => {
+            const c = await adminConnection()
+            const [rows] = await c.query("SELECT id FROM information_schema.processlist WHERE info LIKE 'INSERT INTO%nt_new%' AND id <> CONNECTION_ID()")
+            for (const r of rows as Array<{ id: number }>) await c.query(`KILL ${r.id}`)
+            await c.end()
+            return (rows as unknown[]).length
+          })()
+        }
+      })
+    )
+    expect(await killed).toBe(1)
+    expect(err.code).not.toBe('ODG_IMPORT_LEFT_TABLE')
+    expect(await t.exists('nt_new')).toBe(false)
+  })
+
+  it('says so when someone else holds the table and it can not be removed', async () => {
+    const other = await adminConnection()
+    try {
+      let holding: Promise<unknown> | undefined
+      const err = await t.failure(
+        t.create(t.big(), 'nt_new', {
+          importId: 'held',
+          onProgress: () => {
+            holding ??= (async () => {
+              await other.query('START TRANSACTION')
+              await other.query('SELECT * FROM nt_new LIMIT 1')
+              await t.session().cancelImport('held')
+            })()
+          }
+        })
+      )
+      await holding
+      expect(err).toMatchObject({ code: 'ODG_IMPORT_LEFT_TABLE' })
+      expect(err.message).toContain('odg_test.nt_new')
+    } finally {
+      await other.query('ROLLBACK')
+      await other.end()
+    }
+    expect(await t.count('nt_new')).toBe(0)
+  }, 30_000)
+
+  it('takes a text key and long text', async () => {
+    const long = 'ش'.repeat(70_000)
+    await t.create(`code,body\n${'k'.repeat(300)},${long}\nb,😀\n`, 'nt_new', { key: 'code' })
+    expect(await t.count("nt_new WHERE CHAR_LENGTH(body) = 70000 OR body = '😀'")).toBe(2)
+  })
 })

@@ -378,6 +378,19 @@ into the table with `COPY` in one transaction — if any row fails, nothing is a
 error names the file line and column. Inside an open transaction the import joins it. Imported
 ids move the table's sequence forward. About 1M rows in 2 s on a local server.
 
+**New table from a file**: right-click a schema, a database or its Tables folder → **New Table from
+File…** (or the command palette). The app reads the whole CSV, TSV or JSON file and suggests a table
+name, and for each column the narrowest type that changes no value: whole number, decimal, floating
+point, true/false, date, date and time (with zone on PostgreSQL) or text. JSON can be
+chosen for a column but isn't suggested: a database may reorder its keys and drop repeated ones. `00123`, `+49…`,
+numbers with more digits than the type holds and dates like `03/04/2025` stay text, and the dialog
+names the line that made a column text. Rename or skip columns, change types, choose the primary key
+(suggested when an `id` column only goes up), and read the `CREATE TABLE` before anything runs.
+**Create and import** is all or nothing: after a failed row or **Stop** there is no new table. An
+existing table is never replaced. PostgreSQL and SQLite do it in one transaction, or inside yours;
+MySQL saves `CREATE TABLE` at once, so the app drops the table it made when the import fails, and
+refuses while a transaction is open, because it would be committed.
+
 **Table designer**: **Edit** in a table's structure view, right-click a table → **Edit Table…**,
 or right-click a schema / its Tables folder → **New Table…** (both are in the command palette
 too). Add, rename and drop columns; change a type (with an optional `USING` conversion),
@@ -489,11 +502,11 @@ Hints in the toolbar, tooltips and command palette always show the keys in effec
 ## 9. Running the tests
 
 ```bash
-npm run test:unit                    # 398 unit tests (no external deps)
+npm run test:unit                    # 440 unit tests (no external deps)
 
 npm run db:up                        # dockerized PostgreSQL 16 on 127.0.0.1:54329
 npm run db:mysql:up                  # dockerized MySQL 8.4 on 127.0.0.1:33069
-npm run test:integration             # 505 tests: 176 PostgreSQL, 160 MySQL, 169 SQLite
+npm run test:integration             # 541 tests: 187 PostgreSQL, 174 MySQL, 180 SQLite
 npm run db:down
 npm run db:mysql:down
 
@@ -562,8 +575,10 @@ lists every action with its current keys.
 - SSH tunnels support password + key-file auth (no agent forwarding or 2FA prompts yet).
 - Query cancellation is statement-level; `pg_terminate_backend` is not
   exposed.
-- Import loads UTF-8 CSV/TSV/JSON into an existing table (append or replace); no Excel files,
-  create-table-from-file or upsert yet.
+- Import reads UTF-8 CSV/TSV/JSON, one file at a time; no Excel files, and it can't update rows
+  that are already there (upsert) yet. A new table from a file gets no foreign keys or auto-increment.
+- On MySQL, quitting the app (or a crash of it or the server) while a table is created from a file
+  can leave the new table behind, empty: quitting waits at most 4 seconds for the cleanup.
 - Safe editing requires a single source table with a discoverable PK; CTEs/joins/aggregates/views
   render read-only with an explicit reason rather than being guessed.
 - Results are page-cached in the renderer (rows fetched so far, up to the limit in Settings →
@@ -584,5 +599,6 @@ lists every action with its current keys.
 
 ## 12. Recommended next features
 
-1. **Create a table from a file**: import needs an existing table today.
-2. **macOS and Windows packages** (signed), using the same auto-update pipeline.
+1. **Update existing rows on import** (upsert): import only adds rows or replaces them all today.
+2. **Excel files** for import and export.
+3. **macOS and Windows packages** (signed), using the same auto-update pipeline.

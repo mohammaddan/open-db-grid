@@ -5,6 +5,7 @@ import { join } from 'node:path'
 import { describe, expect, it } from 'vitest'
 import { PG, connectSession, pgAvailable } from './helpers'
 import { exportCases } from './exportCases'
+import { newTableCases } from './newTableCases'
 import { ET_ROWS, exportTablesCases } from './exportTablesCases'
 
 const hasPg = await pgAvailable()
@@ -87,4 +88,8 @@ describe.skipIf(!hasPg)('export of several tables (PostgreSQL)', () => {
       await admin(['DROP TABLE et_part', 'DROP MATERIALIZED VIEW et_mat'])
     }
   })
+})
+
+describe.skipIf(!hasPg)('new table from a file (PostgreSQL)', () => {
+  newTableCases({ dialect: 'postgresql', schema: 'public', connect: () => connectSession(), admin })
 })

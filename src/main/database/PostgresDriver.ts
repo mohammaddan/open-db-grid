@@ -68,6 +68,7 @@ import { exportStopped, streamExport, type ExportHooks } from './postgresExport'
 import { refusedInOpenTransaction, type TableReader, type TableReadRequest } from './exportTables'
 import { cancelRunningQuery } from './postgresCancel'
 import { copyFileIntoTable, type CopyFileInput } from './postgresImport'
+import { createSqlFor, importCancelled, nameTaken } from './createForImport'
 import { loadTableDesign } from './postgresDesign'
 import { refusedInTransaction } from '@shared/sql/scriptTransaction'
 import type { ScriptTransactionOutcome } from '@shared/models/result'
@@ -2088,11 +2089,11 @@ async tableColumns(schema: string, table: string): Promise<TableColumnMeta[]> {
       throw new DatabaseError({ message: 'This connection is read-only — importing data is not allowed.', sqlState: '25006' })
     }
     const startedAt = Date.now()
+    const createSql = createSqlFor('postgresql', input)
     const controller = new AbortController()
     const run: ImportRun = { controller, phase: 'prepare', cancelled: false }
     this.imports.set(importId, run)
-    const cancelledError = (): DatabaseError =>
-      new DatabaseError({ message: 'Import cancelled. No rows were added.', code: 'ODG_IMPORT_CANCELLED' })
+    const cancelledError = (): DatabaseError => importCancelled(input)
     const step = async (phase: ImportRun['phase']): Promise<void> => {
       await run.cancelling
       if (run.cancelled) throw cancelledError()
@@ -2104,6 +2105,20 @@ async tableColumns(schema: string, table: string): Promise<TableColumnMeta[]> {
     let begun = false
     let broken = false
     try {
+      if (createSql) {
+        await step('prepare')
+        await client.query(inUserTxn ? 'SAVEPOINT odg_import' : 'BEGIN')
+        begun = true
+        run.client = client
+        await step('statement')
+        try {
+          await client.query(createSql)
+        } catch (err) {
+          const info = toQueryErrorInfo(err)
+          // a table, view or index with that name, or a type
+          throw info.sqlState === '42P07' || info.sqlState === '42710' ? nameTaken(input, info) : err
+        }
+      }
       const columns = await columnsForTable(client, input.schema, input.table, false)
       if (columns.length === 0) throw new DatabaseError({ message: `Table ${input.schema}.${input.table} was not found.` })
       const byName = new Map(columns.map((c) => [c.name, c]))
@@ -2117,10 +2132,12 @@ async tableColumns(schema: string, table: string): Promise<TableColumnMeta[]> {
         if (col.generated) throw new DatabaseError({ message: `Column "${name}" is generated and cannot be imported into.` })
       }
 
-      await step('prepare')
-      await client.query(inUserTxn ? 'SAVEPOINT odg_import' : 'BEGIN')
-      begun = true
-      run.client = client
+      if (!begun) {
+        await step('prepare')
+        await client.query(inUserTxn ? 'SAVEPOINT odg_import' : 'BEGIN')
+        begun = true
+        run.client = client
+      }
 
       const qualified = `${quoteIdent(input.schema)}.${quoteIdent(input.table)}`
       let deletedRows: number | undefined
@@ -2140,6 +2157,7 @@ async tableColumns(schema: string, table: string): Promise<TableColumnMeta[]> {
       begun = false
       this.browseCounts.clear()
       this.tableKeys.clear()
+      if (createSql) this.metadataCache.clear()
       if (!inUserTxn) {
         // fresh statistics so the table's ≈ estimate is right; best effort
         await client.query(`ANALYZE ${qualified}`).catch(() => undefined)

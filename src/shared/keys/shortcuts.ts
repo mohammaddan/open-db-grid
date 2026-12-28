@@ -27,7 +27,8 @@ export const ACTION_IDS = [
   'editTable',
   'newTable',
   'compareSchemas',
-  'exportTables'
+  'exportTables',
+  'tableFromFile'
 ] as const
 
 export type ActionId = (typeof ACTION_IDS)[number]
@@ -59,6 +60,7 @@ export const DEFAULT_SHORTCUTS: Record<ActionId, string[]> = {
   newTable: [],
   compareSchemas: [],
   exportTables: [],
+  tableFromFile: [],
   openPlan: []
 }
 

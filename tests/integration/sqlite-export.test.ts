@@ -8,6 +8,7 @@ import { afterAll, describe, expect, it } from 'vitest'
 import { driverRegistry } from '@main/database/driverRegistry'
 import type { DbConnection } from '@shared/models/connection'
 import { exportCases } from './exportCases'
+import { newTableCases } from './newTableCases'
 import { exportTablesCases } from './exportTablesCases'
 
 const home = mkdtempSync(join(tmpdir(), 'odg-lite-exp-'))
@@ -91,5 +92,37 @@ describe('export of several tables (SQLite)', () => {
     } finally {
       await s.dispose()
     }
+  })
+})
+
+describe('new table from a file (SQLite)', () => {
+  const path = join(home, 'new.db')
+  const t = newTableCases({
+    dialect: 'sqlite',
+    schema: 'main',
+    connect: () =>
+      driverRegistry.forEngine('sqlite').connect({ connection: { ...connection, config: { ...connection.config, database: path } }, secretProvider: async () => null }),
+    admin: async (statements) => {
+      const d = new DatabaseSync(path, { timeout: 3000 })
+      try {
+        for (const s of statements) d.exec(s)
+      } finally {
+        d.close()
+      }
+    }
+  })
+
+  it('shows the columns a table has now, not those from before another program made it again', async () => {
+    const d = new DatabaseSync(path, { timeout: 3000 })
+    try {
+      d.exec('CREATE TABLE nt_src (x, y)')
+      expect((await t.session().execute('SELECT * FROM nt_src')).columns!.map((c) => c.name)).toEqual(['x', 'y'])
+      d.exec('DROP TABLE nt_src; CREATE TABLE nt_src (p, q, r); INSERT INTO nt_src VALUES (1, 2, 3)')
+    } finally {
+      d.close()
+    }
+    const res = await t.session().execute('SELECT * FROM nt_src')
+    expect(res.columns!.map((c) => c.name)).toEqual(['p', 'q', 'r'])
+    expect(res.page!.rows[0]).toMatchObject({ p: 1, q: 2, r: 3 })
   })
 })

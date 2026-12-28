@@ -165,6 +165,21 @@ export const actions: Record<ActionId, { title: string; run: () => void }> = {
       useUiStore.getState().openDesigner({ connectionId, schema })
     }
   },
+  tableFromFile: {
+    title: 'New Table from File…',
+    run: () => {
+      const tab = useEditorStore.getState().tabs.find((t) => t.id === activeTabId())
+      const connectionId = tab?.connectionId ?? useExplorerStore.getState().activeConnectionId
+      const toast = useUiStore.getState().pushToast
+      if (!connectionId) return toast('info', 'Open a connection first.')
+      if (useConnectionsStore.getState().connections.find((c) => c.id === connectionId)?.accessMode === 'read-only') {
+        return toast('info', 'This connection is read-only.')
+      }
+      const schema = tab?.browseTarget?.schema ?? defaultSchema(connectionId)
+      if (!schema) return toast('info', 'Right-click a database in the explorer → New Table from File…')
+      useUiStore.getState().openTableFromFile({ connectionId, schema })
+    }
+  },
   exportTables: {
     title: 'Export Tables…',
     run: () => {
@@ -369,6 +384,7 @@ export function setupShortcuts(): Array<() => void> {
       else if (ui.designDialog) ui.closeDesigner()
       else if (ui.diffDialog) ui.closeDiff()
       else if (ui.exportDialog) ui.closeExportTables()
+      else if (ui.tableFromFile) ui.closeTableFromFile()
     }
   }
   window.addEventListener('keydown', onCapture, true)

@@ -444,6 +444,14 @@ function ExplorerNodeRow(props: {
             }
           ]
         : []),
+      ...(newTableSchema && canImport(connId)
+        ? [
+            {
+              label: 'New Table from File…',
+              action: () => useUiStore.getState().openTableFromFile({ connectionId: connId, schema: newTableSchema })
+            }
+          ]
+        : []),
       // reading is all these do: offered on read-only connections too
       ...(newTableSchema
         ? [

@@ -164,11 +164,27 @@ export class CsvReader implements RecordReader {
 // JSON
 // ---------------------------------------------------------------------------
 
+/** newer than TypeScript's own description of JSON */
+const RawJson = JSON as unknown as {
+  rawJSON?: (text: string) => unknown
+  isRawJSON?: (v: unknown) => v is { rawJSON: string }
+}
+
+/** JSON.parse, except that numbers with more digits than JavaScript keeps stay as they are written */
+function parseJson(text: string): unknown {
+  const raw = RawJson.rawJSON
+  if (!raw || !/[\d.]{16}/.test(text)) return JSON.parse(text)
+  const keep = (_key: string, v: unknown, context?: { source?: string }): unknown =>
+    typeof v === 'number' && context?.source !== undefined && String(v) !== context.source && context.source.length > 15 ? raw(context.source) : v
+  return JSON.parse(text, keep as (key: string, v: unknown) => unknown)
+}
+
 /** JSON value → the text COPY receives; objects/arrays stay JSON */
 export function jsonValueToText(v: unknown): string | null {
   if (v === null || v === undefined) return null
   if (typeof v === 'string') return v
   if (typeof v === 'number' || typeof v === 'boolean') return String(v)
+  if (RawJson.isRawJSON?.(v)) return v.rawJSON
   return JSON.stringify(v)
 }
 
@@ -237,7 +253,7 @@ export class JsonArrayReader implements RecordReader {
     this.element = ''
     let value: unknown
     try {
-      value = JSON.parse(text)
+      value = parseJson(text)
     } catch (err) {
       throw new ImportParseError(`Row ${this.index} is not valid JSON: ${(err as Error).message}`, this.index)
     }
@@ -277,7 +293,7 @@ export class JsonLinesReader implements RecordReader {
     if (text.trim() === '') return null
     let value: unknown
     try {
-      value = JSON.parse(text)
+      value = parseJson(text)
     } catch (err) {
       throw new ImportParseError(`Line ${this.line} is not valid JSON: ${(err as Error).message}`, this.line)
     }

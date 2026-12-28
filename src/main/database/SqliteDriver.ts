@@ -24,6 +24,7 @@ import { brokenObjects, keyProblems, loadSqliteTableDesign } from './sqliteDesig
 import { loadSqliteSnapshot, sqliteCatalog } from './sqliteSnapshot'
 import type { SchemaSnapshot } from '@shared/diff/snapshot'
 import { SqliteRowError, importIntoSqlite } from './sqliteImport'
+import { createSqlFor, importCancelled, nameTaken } from './createForImport'
 import type { CopyFileInput } from './postgresImport'
 import { SqliteError, SqliteProcess, SqliteStopped, type SqliteConn } from './SqliteProcess'
 import {
@@ -1051,6 +1052,7 @@ export class SqliteDriverSession implements DriverSession {
     onProgress: (rows: number, bytesRead: number) => void
   ): Promise<ImportResult> {
     if (this.readOnly) throw READ_ONLY('This connection is read-only — importing data is not allowed.')
+    const createSql = createSqlFor('sqlite', input)
     const startedAt = Date.now()
     this.checkLostTxn()
     await this.recovering
@@ -1060,7 +1062,7 @@ export class SqliteDriverSession implements DriverSession {
     const job: ImportJob = { cancelled: false, finishing: false, own }
     this.imports.set(importId, job)
     if (own) this.helpers.add(own)
-    const cancelled = (): DatabaseError => new DatabaseError({ message: 'Import cancelled. No rows were added.', code: 'ODG_IMPORT_CANCELLED' })
+    const cancelled = (): DatabaseError => importCancelled(input)
     const check = (): void => {
       if (job.cancelled) throw cancelled()
     }
@@ -1069,22 +1071,42 @@ export class SqliteDriverSession implements DriverSession {
 
     const work = async (c: SqliteConn): Promise<ImportResult> => {
       check()
-      const info = await sqliteTable(c, input.schema, input.table)
-      if (info.columns.length === 0) throw new DatabaseError({ message: `Table ${input.schema}.${input.table} was not found.` })
-      if (info.kind !== 'table') throw new DatabaseError({ message: `${input.table} is a view: import into a table.` })
-      const targets = input.mapping.filter((x): x is string => x !== null)
-      if (new Set(targets).size !== targets.length) {
-        throw new DatabaseError({ message: 'Each table column can be filled from one file column only.' })
-      }
-      for (const name of targets) {
-        const col = info.columns.find((x) => x.name === name)
-        if (!col) throw new DatabaseError({ message: `Column "${name}" does not exist in ${input.schema}.${input.table}.` })
-        if (col.generated) throw new DatabaseError({ message: `Column "${name}" is generated and cannot be imported into.` })
-      }
+      if (!createSql) return fill(c, c.inTxn, false)
       const inUserTxn = c.inTxn
-      if (own) await c.query(`PRAGMA cache_size = ${IMPORT_CACHE}`)
       await c.query(inUserTxn ? 'SAVEPOINT odg_import' : 'BEGIN IMMEDIATE')
       try {
+        await c.query(createSql)
+      } catch (err) {
+        if (c.inTxn) await c.query(inUserTxn ? 'ROLLBACK TO odg_import' : 'ROLLBACK')
+        if (c.inTxn && inUserTxn) await c.query('RELEASE odg_import')
+        if (err instanceof SqliteError && /already (?:exists|another table or index)|there is already/i.test(err.message)) throw nameTaken(input, toSqliteError(err))
+        throw err
+      }
+      return fill(c, inUserTxn, true)
+    }
+
+    const fill = async (c: SqliteConn, inUserTxn: boolean, begun: boolean): Promise<ImportResult> => {
+      const prepare = async (): Promise<Awaited<ReturnType<typeof sqliteTable>>> => {
+        const info = await sqliteTable(c, input.schema, input.table)
+        if (info.columns.length === 0) throw new DatabaseError({ message: `Table ${input.schema}.${input.table} was not found.` })
+        if (info.kind !== 'table') throw new DatabaseError({ message: `${input.table} is a view: import into a table.` })
+        const targets = input.mapping.filter((x): x is string => x !== null)
+        if (new Set(targets).size !== targets.length) {
+          throw new DatabaseError({ message: 'Each table column can be filled from one file column only.' })
+        }
+        for (const name of targets) {
+          const col = info.columns.find((x) => x.name === name)
+          if (!col) throw new DatabaseError({ message: `Column "${name}" does not exist in ${input.schema}.${input.table}.` })
+          if (col.generated) throw new DatabaseError({ message: `Column "${name}" is generated and cannot be imported into.` })
+        }
+        return info
+      }
+      // before BEGIN there is nothing to undo; a table made for this has to go
+      const early = begun ? null : await prepare()
+      if (own) await c.query(`PRAGMA cache_size = ${IMPORT_CACHE}`)
+      if (!begun) await c.query(inUserTxn ? 'SAVEPOINT odg_import' : 'BEGIN IMMEDIATE')
+      try {
+        const info = early ?? (await prepare())
         let deletedRows: number | undefined
         if (mode === 'replace') {
           try {
@@ -1152,6 +1174,7 @@ export class SqliteDriverSession implements DriverSession {
     } finally {
       this.imports.delete(importId)
       this.browseCounts.clear()
+      if (createSql) this.forget()
       if (own) this.helpers.delete(own)
       await own?.close()
     }

@@ -31,6 +31,11 @@ export interface ImportDialogRequest {
   target: { schema: string; table: string }
 }
 
+export interface TableFromFileRequest {
+  connectionId: string
+  schema: string
+}
+
 export interface DesignDialogRequest {
   connectionId: string
   schema: string
@@ -55,6 +60,8 @@ interface UiState {
   savedOpen: boolean
   settingsOpen: boolean
   importDialog: ImportDialogRequest | null
+  /** a new table from a file; importBusy keeps this one open too */
+  tableFromFile: TableFromFileRequest | null
   /** an import is running: the dialog must stay open */
   importBusy: boolean
   designDialog: DesignDialogRequest | null
@@ -85,6 +92,8 @@ interface UiState {
   closeSettings: () => void
   openImport: (req: ImportDialogRequest) => void
   closeImport: () => void
+  openTableFromFile: (req: TableFromFileRequest) => void
+  closeTableFromFile: () => void
   setImportBusy: (busy: boolean) => void
   openDesigner: (req: DesignDialogRequest) => void
   closeDesigner: () => void
@@ -119,6 +128,7 @@ export const useUiStore = create<UiState>((set) => ({
   savedOpen: false,
   settingsOpen: false,
   importDialog: null,
+  tableFromFile: null,
   importBusy: false,
   designDialog: null,
   designBusy: false,
@@ -146,6 +156,11 @@ export const useUiStore = create<UiState>((set) => ({
     if (!refused(req.connectionId, 'import')) set({ importDialog: req, paletteOpen: false })
   },
   closeImport: () => set((s) => (s.importBusy ? {} : { importDialog: null })),
+  openTableFromFile: (req) => {
+    if (refused(req.connectionId, 'import')) return
+    set((s) => (s.importBusy ? { paletteOpen: false } : { tableFromFile: req, paletteOpen: false }))
+  },
+  closeTableFromFile: () => set((s) => (s.importBusy ? {} : { tableFromFile: null })),
   setImportBusy: (busy) => set({ importBusy: busy }),
   openDesigner: (req) => {
     if (!refused(req.connectionId, 'designer')) set({ designDialog: req, paletteOpen: false })

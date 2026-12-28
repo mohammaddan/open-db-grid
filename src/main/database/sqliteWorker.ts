@@ -117,7 +117,7 @@ function endCursor(): void {
 function query(req: Extract<WorkerRequest, { op: 'query' }>): WorkerRows {
   const st = prepare(req.sql)
   const params = (req.params ?? []) as SQLInputValue[]
-  const columns = columnsOf(st)
+  let columns = columnsOf(st)
   if (columns.length === 0) {
     const r = st.run(...params)
     noteJournal(req.sql)
@@ -131,7 +131,10 @@ function query(req: Extract<WorkerRequest, { op: 'query' }>): WorkerRows {
   let aheadUntil = 0
   const it = st.iterate(...params) as unknown as Iterator<unknown[]>
   try {
-    for (let r = it.next(); !r.done; r = it.next()) {
+    let r = it.next()
+    // only the first step notices that another process changed the table
+    columns = columnsOf(st)
+    for (; !r.done; r = it.next()) {
       seen++
       if (seen <= skip) continue
       if (rows.length >= req.rows) {
@@ -218,7 +221,8 @@ function handle(req: WorkerRequest): unknown {
       endCursor()
       const st = prepare(req.sql)
       const it = st.iterate() as unknown as Iterator<unknown>
-      cursor = { it, columns: columnsOf(st), next: it.next() }
+      const next = it.next()
+      cursor = { it, columns: columnsOf(st), next }
       return cursor.columns
     }
     case 'cursor-next': {
