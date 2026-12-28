@@ -62,7 +62,7 @@ export class QueryService {
       return { kind: 'UTILITY', sql: req.sql, durationMs: 0, message: 'Nothing to execute.' }
     }
     // one transaction: unless the script begins or ends transactions itself
-    if (req.transaction && !managesOwnTransaction(statements.map((s) => s.text))) {
+    if (req.transaction && !managesOwnTransaction(statements.map((s) => s.text), dialectOfEngine(session.engine))) {
       return session.executeScriptTransaction(
         statements.map((s) => s.text),
         {

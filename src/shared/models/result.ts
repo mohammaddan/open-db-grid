@@ -62,11 +62,17 @@ export interface ExecuteRequest {
 export interface ScriptTransactionOutcome {
   /** own: BEGIN … COMMIT; savepoint: inside the user's open transaction */
   scope: 'own' | 'savepoint'
-  /** partial: a block failed and was undone; the ones before it are kept, not committed */
-  state: 'committed' | 'rolled-back' | 'partial'
+  /**
+   * partial: a block failed and was undone; the ones before it are kept, not committed.
+   * ended: the transaction ended before the script did, and changes may be saved.
+   * all-undone: the server undid the user's whole open transaction, not only the script.
+   */
+  state: 'committed' | 'rolled-back' | 'partial' | 'ended' | 'all-undone'
   blocks?: number
   /** blocks that finished before the failure */
   blocksDone?: number
+  /** what the server could not undo (MySQL: changes to MyISAM tables) */
+  notUndone?: string
 }
 
 export interface ExplainRequest {

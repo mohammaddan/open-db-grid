@@ -35,7 +35,7 @@ export function TopToolbar(): JSX.Element {
   const tabSql = activeTab?.kind === 'browse' ? '' : (activeTab?.sql ?? '')
   // the script begins or commits itself: the toggle does not apply
   const ownTxn = useMemo(
-    () => canOneTxn && oneTxn && managesOwnTransaction(splitSqlStatements(tabSql, dialectOfEngine(engine)).map((s) => s.text)),
+    () => canOneTxn && oneTxn && managesOwnTransaction(splitSqlStatements(tabSql, dialectOfEngine(engine)).map((s) => s.text), dialectOfEngine(engine)),
     [oneTxn, tabSql, canOneTxn, engine]
   )
 
@@ -120,7 +120,9 @@ export function TopToolbar(): JSX.Element {
             oneTxn && ownTxn
               ? 'One transaction is on, but this script begins or commits transactions itself, so it runs as written.'
               : oneTxn
-                ? 'Run All runs this script as one transaction: everything is committed, or nothing if a statement fails. Mark blocks with a "-- @block" line to undo only the failed block. Click to run statements one by one.'
+                ? 'Run All runs this script as one transaction: everything is committed, or nothing if a statement fails. Mark blocks with a "-- @block" line to undo only the failed block.' +
+                  (engine === 'mysql' ? ' MySQL commits CREATE, ALTER, DROP and TRUNCATE at once, so a script with those is refused.' : '') +
+                  ' Click to run statements one by one.'
                 : 'Run All runs statements one by one; each is kept even if a later one fails. Click to run the script as one transaction.'
           }
           onClick={() => useEditorStore.getState().setOneTransaction(activeTab.id, !oneTxn)}

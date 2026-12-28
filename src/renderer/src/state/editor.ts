@@ -1046,7 +1046,7 @@ async cancelRun(tabId) {
     // Run All of more than one statement: one transaction when the tab says so
     const texts = statements.map((x) => x.text)
     const txn =
-      statements.length > 1 && supports(connectionId, 'scriptTransaction') && runsAsOneTransaction(tab) && !managesOwnTransaction(texts)
+      statements.length > 1 && supports(connectionId, 'scriptTransaction') && runsAsOneTransaction(tab) && !managesOwnTransaction(texts, dialect)
         ? { blocks: blockStarts(sql, statements) }
         : undefined
     const go = (): Promise<void> => runStatements(tabId, connectionId, sql, statements, txn)

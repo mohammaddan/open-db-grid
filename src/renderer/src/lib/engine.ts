@@ -5,7 +5,7 @@ import { dialectOfEngine, type SqlDialect } from '@shared/sql/dialect'
 import { dialectForEngine, type SqlDialectId } from '@shared/sql/formatter'
 import { useConnectionsStore } from '@renderer/state/connections'
 
-/** features some engines don't have yet (MySQL: one-transaction runs; SQLite: EXPLAIN ANALYZE) */
+/** features some engines don't have yet (SQLite: EXPLAIN ANALYZE) */
 export type EngineFeature = 'designer' | 'import' | 'diff' | 'explain' | 'explainAnalyze' | 'scriptTransaction'
 
 const FEATURE_NAMES: Record<EngineFeature, string> = {
@@ -19,7 +19,7 @@ const FEATURE_NAMES: Record<EngineFeature, string> = {
 
 const UNSUPPORTED: Record<DatabaseEngine, ReadonlySet<EngineFeature>> = {
   postgresql: new Set(),
-  mysql: new Set(['scriptTransaction']),
+  mysql: new Set(),
   sqlite: new Set(['explainAnalyze'])
 }
 

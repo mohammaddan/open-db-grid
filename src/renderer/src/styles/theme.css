@@ -6192,7 +6192,9 @@ button.status-item.update-notice:hover {
   font-family: var(--font-ui, inherit);
   color: var(--fg-muted);
 }
-.result-error-txn.partial {
+.result-error-txn.partial,
+.result-error-txn.ended,
+.result-error-txn.all-undone {
   color: var(--warning);
 }
 .toolbar .btn {

@@ -419,6 +419,14 @@ roll back from the toolbar. Statements PostgreSQL refuses in a transaction (`CRE
 CONCURRENTLY`, `VACUUM`, `CREATE DATABASE`, …) are named before anything runs, and a script with
 its own `BEGIN`/`COMMIT` runs as written. Locks are held until the script ends.
 
+On MySQL this covers changes to data only. MySQL commits at once on `CREATE`, `ALTER`, `DROP`,
+`TRUNCATE`, `LOCK TABLES` and the like, so a script with one of those (temporary tables aside) is refused
+before anything runs. A procedure or prepared statement can still end the transaction from inside: the
+script stops there and the app says that changes may be saved. Changes to tables without transactions
+(MyISAM) can't be undone, and a failed run says so. After a deadlock MySQL undoes the whole
+transaction, also what you did in it before the script. While a script runs in your open transaction,
+your other tabs on that connection wait for it; if that transaction is then gone, what waited is not run. A `SELECT` in a script is read to its end.
+
 **Production tint**: while the active tab runs on a production connection, a band in the
 connection's color crosses the top of the window, a frame goes around it, and the title bar and
 status bar say PRODUCTION (red when the connection keeps the default color). Production tabs keep
@@ -467,11 +475,11 @@ Hints in the toolbar, tooltips and command palette always show the keys in effec
 ## 9. Running the tests
 
 ```bash
-npm run test:unit                    # 384 unit tests (no external deps)
+npm run test:unit                    # 390 unit tests (no external deps)
 
 npm run db:up                        # dockerized PostgreSQL 16 on 127.0.0.1:54329
 npm run db:mysql:up                  # dockerized MySQL 8.4 on 127.0.0.1:33069
-npm run test:integration             # 414 tests: 162 PostgreSQL, 95 MySQL, 157 SQLite
+npm run test:integration             # 465 tests: 162 PostgreSQL, 146 MySQL, 157 SQLite
 npm run db:down
 npm run db:mysql:down
 
@@ -532,10 +540,9 @@ lists every action with its current keys.
 
 ## 11. Known limitations
 
-- **Not yet for MySQL** (hidden for MySQL connections): "One transaction" script runs. Query results don't link foreign-key cells to their tables
-  (table tabs do). MariaDB is untested.
+- **MySQL:** query results don't link foreign-key cells to their tables (table tabs do). MariaDB is untested.
 - MySQL session state (`SET`, user variables, temporary tables) lasts one statement outside a
-  transaction; see §4.
+  transaction, or one script with **One txn**; see §4.
 - **Not yet for SQLite** (hidden for SQLite connections): Explain Analyze. Encrypted files (SQLCipher), extensions and files over SSH are not supported.
 - SQL Server awaits a driver implementation (the interface is ready).
 - SSH tunnels support password + key-file auth (no agent forwarding or 2FA prompts yet).
@@ -563,5 +570,6 @@ lists every action with its current keys.
 
 ## 12. Recommended next features
 
-1. **"One transaction" for MySQL** scripts that only change data.
-2. **macOS and Windows packages** (signed), using the same auto-update pipeline.
+1. **Export several tables at once**, one file for each.
+2. **Create a table from a file**: import needs an existing table today.
+3. **macOS and Windows packages** (signed), using the same auto-update pipeline.

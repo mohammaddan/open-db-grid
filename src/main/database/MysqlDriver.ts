@@ -61,7 +61,8 @@ import type {
   QueryErrorInfo,
   QueryPage,
   RelationForeignKey,
-  ResultRow
+  ResultRow,
+  ScriptTransactionOutcome
 } from '@shared/models/result'
 import type {
   BrowseOptions,
@@ -79,6 +80,7 @@ import type {
 import type { TransactionStatus } from '@shared/models/transactions'
 import { classifyStatement, transactionControl, type TransactionControl } from '@shared/sql/classifier'
 import { buildBrowseSql, buildWhereClause, type FilterCondition } from '@shared/sql/filters'
+import { mayEndMysqlTransaction, refusedInMysqlScript } from '@shared/sql/scriptTransaction'
 import { qualifiedName, quoteIdentIn, quoteLiteralIn } from '@shared/sql/dialect'
 import {
   afterPredicate,
@@ -122,6 +124,12 @@ const SERVER_STATUS_IN_TRANS = 1
 const ER_QUERY_INTERRUPTED = 1317
 
 const ER_LOCK_DEADLOCK = 1213
+/** SAVEPOINT … does not exist */
+const ER_NO_SUCH_THING = 1305
+/** changes to tables without transactions stay after a rollback */
+const ER_WARNING_NOT_COMPLETE_ROLLBACK = 1196
+/** so do temporary tables that were created or dropped */
+const TEMP_TABLE_WARNINGS = new Set([1751, 1752])
 
 /** statements MySQL runs after committing the open transaction, even if they then fail */
 const IMPLICIT_COMMIT_KEYWORDS = new Set([
@@ -154,10 +162,10 @@ function classify(sql: string): string {
   return classifyStatement(sql, 'mysql').keyword || 'Statement'
 }
 
-const cancelledError = (): DatabaseError => new DatabaseError({ message: 'Query cancelled.', code: String(ER_QUERY_INTERRUPTED) })
+const txnGone = (): DatabaseError =>
+  new DatabaseError({ message: 'Your open transaction ended while this waited for it, so it was not run.', code: 'ODG_TRANSACTION_ENDED' })
 
-const NOT_AVAILABLE = (what: string): DatabaseError =>
-  new DatabaseError({ message: `${what} is not available for MySQL connections yet.`, code: 'ODG_NOT_SUPPORTED' })
+const cancelledError = (): DatabaseError => new DatabaseError({ message: 'Query cancelled.', code: String(ER_QUERY_INTERRUPTED) })
 
 interface Lease {
   conn: PoolConnection
@@ -165,6 +173,9 @@ interface Lease {
   owned: boolean
   /** session state changed: close the connection instead of reusing it */
   dirty: boolean
+  /** the user's transaction: how many are at work on it, and who waits for them to leave */
+  users?: number
+  left?: (() => void)[]
   release(destroy?: boolean): void
 }
 
@@ -181,6 +192,8 @@ interface RunResult {
 interface InFlight {
   threadId: number
   cancelled: boolean
+  /** the KILL QUERY on its way */
+  killing?: Promise<void>
 }
 
 interface ResultSession {
@@ -351,8 +364,10 @@ export class MysqlDriverSession implements DriverSession {
   private inFlight = new Map<string, InFlight>()
   private leases = new Set<Lease>()
   private txnLease: Lease | null = null
-  /** an export is reading in the user's transaction: its other statements wait */
+  /** an export or a script runs in the user's transaction: its other statements wait */
   private txnExport: Promise<void> | null = null
+  /** Commit or Rollback is under way */
+  private txnEnding: Promise<void> | null = null
   /** statements waiting for that, by run key: how Stop takes them out */
   private readonly waiting = new Map<string, () => void>()
   /** ends the running exports when the connection closes */
@@ -492,26 +507,52 @@ export class MysqlDriverSession implements DriverSession {
     })
   }
 
-  /** waits for an export in the user's transaction; Stop (by `key`) takes a waiting statement out */
-  private async afterExport(key?: string): Promise<void> {
-    while (this.txnExport) {
-      const stopped = new Promise<never>((_, reject) => {
-        if (key) this.waiting.set(key, () => reject(new DatabaseError({ message: 'Query cancelled.', code: '1317', sqlState: '70100' })))
-      })
-      try {
-        await Promise.race([this.txnExport, stopped])
-      } finally {
-        if (key) this.waiting.delete(key)
-      }
+  /** waits for something in the user's transaction; Stop (by `key`) takes a waiting statement out */
+  private async waitFor(p: Promise<unknown>, key?: string): Promise<void> {
+    const stopped = new Promise<never>((_, reject) => {
+      if (key) this.waiting.set(key, () => reject(new DatabaseError({ message: 'Query cancelled.', code: '1317', sqlState: '70100' })))
+    })
+    try {
+      await Promise.race([p, stopped])
+    } finally {
+      if (key) this.waiting.delete(key)
     }
   }
 
-  /** the user's transaction connection when one is open, else a pooled one set to the current database */
-  private async checkout(key?: string): Promise<Lease> {
-    while (this.txnExport) await this.afterExport(key)
+  /** until at most `others` are still at work on the transaction's connection */
+  private async quiet(txn: Lease, others: number, key?: string): Promise<void> {
+    while ((txn.users ?? 0) > others) {
+      await this.waitFor(new Promise<void>((resolve) => (txn.left ??= []).push(resolve)), key)
+    }
+  }
+
+  /**
+   * The user's transaction connection when one is open, else a pooled one set
+   * to the current database. What waited for the transaction and finds it gone
+   * is not run: on another connection it would be saved at once, with nothing
+   * left to roll back. `anywhere` is for reads that don't care.
+   */
+  private async checkout(key?: string, opts: { anywhere?: boolean; txn?: Lease } = {}): Promise<Lease> {
+    // started after Commit or Rollback: runs after it
+    if (!opts.txn) while (this.txnEnding) await this.waitFor(this.txnEnding, key)
+    const before = opts.txn ?? this.txnLease
+    while (this.txnExport) await this.waitFor(this.txnExport, key)
+    if (before && this.txnLease !== before && !opts.anywhere) throw txnGone()
     if (this.txnLease) {
       const t = this.txnLease
-      return { conn: t.conn, owned: false, dirty: false, release: () => undefined }
+      t.users = (t.users ?? 0) + 1
+      let released = false
+      return {
+        conn: t.conn,
+        owned: false,
+        dirty: false,
+        release: () => {
+          if (released) return
+          released = true
+          t.users = (t.users ?? 1) - 1
+          for (const wake of t.left?.splice(0) ?? []) wake()
+        }
+      }
     }
     const lease = await this.takePooled()
     try {
@@ -536,7 +577,7 @@ export class MysqlDriverSession implements DriverSession {
   }
 
   private async withLease<T>(fn: (lease: Lease) => Promise<T>): Promise<T> {
-    const lease = await this.checkout()
+    const lease = await this.checkout(undefined, { anywhere: true })
     try {
       return await fn(lease)
     } catch (err) {
@@ -558,26 +599,14 @@ export class MysqlDriverSession implements DriverSession {
     if (txn) return this.runTransactionControl(txn, sql, startedAt)
 
     const classified = classifyStatement(sql, 'mysql')
-    if (this.readOnly && classified.isModifying) {
-      throw {
-        message: `Execution blocked: "${classified.kind}" modifies data/schema and this connection is read-only.`,
-        sqlState: '25006',
-        code: '25006'
-      }
-    }
+    const blocked = this.blockedReadOnly(sql)
+    if (blocked) throw { message: blocked, sqlState: '25006', code: '25006' }
     if (classified.kind === 'SET' && /\bautocommit\b/i.test(sql)) {
       throw new DatabaseError({
         message:
           'SET autocommit is not supported here: statements run on pooled connections, so it would not last. Use Begin Txn (or START TRANSACTION) to group statements, then Commit or Rollback.',
         code: 'ODG_AUTOCOMMIT'
       })
-    }
-    if (this.readOnly && classified.kind === 'SET' && /\bREAD\s+WRITE\b|\b(transaction_read_only|tx_read_only)\b/i.test(sql)) {
-      throw {
-        message: 'Execution blocked: this connection is read-only and stays that way.',
-        sqlState: '25006',
-        code: '25006'
-      }
     }
 
     if (classified.kind === 'SELECT' && classified.producesResult) {
@@ -602,6 +631,17 @@ export class MysqlDriverSession implements DriverSession {
     // DO only evaluates expressions in MySQL (DO SLEEP(n) is the usual one)
     const mayChange = classified.isModifying && classified.keyword !== 'DO'
     return this.runInline(sql, classified.kind, classified.keyword, startedAt, opts?.sessionKey, mayChange)
+  }
+
+  /** why a read-only connection won't run this; null when it will */
+  private blockedReadOnly(sql: string, what = 'Execution'): string | null {
+    if (!this.readOnly) return null
+    const c = classifyStatement(sql, 'mysql')
+    if (c.isModifying) return `${what} blocked: "${c.kind}" modifies data/schema and this connection is read-only.`
+    if (c.kind === 'SET' && /\bREAD\s+WRITE\b|\b(transaction_read_only|tx_read_only)\b/i.test(sql)) {
+      return `${what} blocked: this connection is read-only and stays that way.`
+    }
+    return null
   }
 
   private async runTransactionControl(op: TransactionControl, sql: string, startedAt: number): Promise<ExecuteResult> {
@@ -635,16 +675,7 @@ export class MysqlDriverSession implements DriverSession {
     let warning: string | undefined
     try {
       const res = await run(lease.conn, sql)
-      if (changesSession(keyword, sql)) {
-        if (lease.owned) lease.dirty = true
-        else if (this.txnLease) this.txnLease.dirty = true
-      }
-      if (keyword === 'USE') {
-        const db = await run(lease.conn, 'SELECT DATABASE() AS db')
-        this.currentDb = (db.rows?.[0]?.db as string | null) ?? null
-        this.connDb.set(lease.conn, this.currentDb)
-        this.metadataCache.clear()
-      }
+      await this.noteSession(lease, keyword, sql)
       // DDL commits the open transaction on its own
       if (inTxn && this.txnLease && res.header && (res.header.serverStatus & SERVER_STATUS_IN_TRANS) === 0) {
         warning = IMPLICIT_COMMIT
@@ -665,6 +696,20 @@ export class MysqlDriverSession implements DriverSession {
     } finally {
       this.inFlight.delete(runKey)
       lease.release()
+    }
+  }
+
+  /** what a statement left on its connection: session state, another database */
+  private async noteSession(lease: Lease, keyword: string, sql: string): Promise<void> {
+    if (changesSession(keyword, sql)) {
+      if (lease.owned) lease.dirty = true
+      else if (this.txnLease) this.txnLease.dirty = true
+    }
+    if (keyword === 'USE') {
+      const db = await run(lease.conn, 'SELECT DATABASE() AS db')
+      this.currentDb = (db.rows?.[0]?.db as string | null) ?? null
+      this.connDb.set(lease.conn, this.currentDb)
+      this.metadataCache.clear()
     }
   }
 
@@ -689,8 +734,247 @@ export class MysqlDriverSession implements DriverSession {
     return base
   }
 
-  async executeScriptTransaction(): Promise<ExecuteResult> {
-    throw NOT_AVAILABLE('"One transaction" script runs')
+  /**
+   * A script as one transaction: committed together, or undone. Inside the
+   * user's transaction it runs under a savepoint. MySQL can end a transaction
+   * on its own (a procedure that commits, a deadlock): `odg_script` is the
+   * test for that, as it goes with the transaction it was set in.
+   */
+  async executeScriptTransaction(
+    statements: string[],
+    opts: {
+      pageSize?: number
+      sessionKey?: string
+      blocks?: number[]
+      record?: (sql: string, result?: ExecuteResult, error?: QueryErrorInfo) => Promise<void>
+    }
+  ): Promise<ExecuteResult> {
+    const pageSize = Math.min(opts.pageSize ?? DEFAULT_PAGE_SIZE, MAX_PAGE_SIZE)
+    const startedAt = Date.now()
+    const runKey = opts.sessionKey ?? randomUUID()
+    const blockStarts = new Set(opts.blocks && opts.blocks.length > 1 ? opts.blocks : [])
+    const blocks = blockStarts.size
+    statements.forEach((sql, i) => {
+      const blocked = this.blockedReadOnly(sql, `Statement ${i + 1}`)
+      if (blocked) throw new DatabaseError({ message: blocked, sqlState: '25006', code: '25006', statementIndex: i })
+    })
+    const refused = refusedInMysqlScript(statements, [...blockStarts])
+    if (refused) {
+      throw new DatabaseError({
+        message: `Statement ${refused.index + 1}: ${refused.reason}. Turn off "One transaction" or run it on its own. Nothing was run.`,
+        code: 'ODG_NOT_IN_TRANSACTION',
+        statementIndex: refused.index
+      })
+    }
+
+    const { lease, letOthersIn } = await this.checkoutForScript(runKey)
+    const own = lease.owned
+    const scope: ScriptTransactionOutcome['scope'] = own ? 'own' : 'savepoint'
+    const flight: InFlight = { threadId: lease.conn.threadId ?? 0, cancelled: false }
+    this.inFlight.set(runKey, flight)
+    /** past this point Stop no longer applies, and one on its way has arrived */
+    const settled = async (): Promise<void> => {
+      this.inFlight.delete(runKey)
+      await flight.killing
+    }
+    const kept = new Set<string>()
+    const outcome = (state: ScriptTransactionOutcome['state'], blocksDone?: number): ScriptTransactionOutcome => ({
+      scope,
+      state,
+      ...(blocks ? { blocks, blocksDone } : {}),
+      ...(kept.size ? { notUndone: [...kept].join(' and ') } : {})
+    })
+    /** the last statement's warnings: what a rollback had to leave as it is */
+    const noteKept = async (): Promise<void> => {
+      const r = await run(lease.conn, 'SHOW WARNINGS').catch(() => undefined)
+      for (const w of r?.rows ?? []) {
+        if (Number(w.Code) === ER_WARNING_NOT_COMPLETE_ROLLBACK) kept.add('changes to tables without transactions (MyISAM, for example)')
+        // on a connection of its own they are gone with it
+        else if (!own && TEMP_TABLE_WARNINGS.has(Number(w.Code))) kept.add('temporary tables created or dropped')
+      }
+    }
+    const back = async (sql: string): Promise<void> => {
+      const r = await run(lease.conn, sql)
+      if (r.header?.warningStatus) await noteKept()
+    }
+    let keep = false
+    let broken = false
+    try {
+      try {
+        if (own) await run(lease.conn, this.readOnly ? 'START TRANSACTION READ ONLY' : 'START TRANSACTION')
+        await run(lease.conn, 'SAVEPOINT odg_script')
+      } catch (err) {
+        broken = own || isFatal(err)
+        throw new DatabaseError({ ...toMysqlError(err), transaction: outcome(broken && !own ? 'all-undone' : 'rolled-back') })
+      }
+      let last: ExecuteResult | undefined
+      let lastRows: ExecuteResult | undefined
+      let block = -1
+      let current = 0
+      /** a statement runs that could end the transaction itself */
+      let guarded = false
+      try {
+        for (current = 0; current < statements.length; current++) {
+          if (flight.cancelled) throw cancelledError()
+          if (blockStarts.has(current)) {
+            if (block >= 0) await run(lease.conn, 'RELEASE SAVEPOINT odg_block')
+            await run(lease.conn, 'SAVEPOINT odg_block')
+            block++
+          }
+          const sql = statements[current]
+          if (mayEndMysqlTransaction(sql)) {
+            await run(lease.conn, 'SAVEPOINT odg_guard')
+            guarded = true
+          }
+          const res = await this.runInScript(lease, flight, sql, pageSize)
+          if (guarded) {
+            await run(lease.conn, 'RELEASE SAVEPOINT odg_guard').catch((err) => {
+              if ((err as MysqlErrorLike).errno !== ER_NO_SUCH_THING) throw err
+              throw new DatabaseError({
+                message: 'The statement ended the transaction from inside (a procedure with its own COMMIT or ROLLBACK, for example), so the script stopped here.',
+                code: 'ODG_TRANSACTION_ENDED'
+              })
+            })
+            guarded = false
+          }
+          last = res
+          if (res.page) lastRows = { ...res, resultStatementIndex: current }
+          await opts.record?.(sql, res)
+        }
+        await settled()
+        if (flight.cancelled) throw cancelledError()
+      } catch (err) {
+        await settled()
+        const index = Math.min(current, statements.length - 1)
+        const lost = isFatal(err)
+        // before anything else runs: a deadlock's own rollback says here what it left
+        if (!lost && !(err instanceof DatabaseError)) await noteKept()
+        const info = { ...toMysqlError(err, statements[index], flight.cancelled) }
+        await opts.record?.(statements[index] ?? '', undefined, info)
+        const failure = (transaction: ScriptTransactionOutcome): DatabaseError =>
+          new DatabaseError({ ...info, message: `Statement ${index + 1} failed: ${info.message}`, statementIndex: index, transaction })
+        // a failed block is undone alone; the blocks before it stay for the user to decide.
+        // Stop always undoes the whole script.
+        const canKeep = own ? !this.txnLease && !this.beginning && !this.disposed : true
+        if (block > 0 && !flight.cancelled && !lost && canKeep) {
+          const undone = await back('ROLLBACK TO SAVEPOINT odg_block')
+            .then(() => run(lease.conn, 'RELEASE SAVEPOINT odg_script'))
+            .then(() => true, () => false)
+          if (undone) {
+            if (own && !this.txnLease && !this.beginning) {
+              // the session's open transaction now: the In Txn chip commits or rolls it back
+              this.txnLease = lease
+              this.txnStartedAt = Date.now()
+              keep = true
+            }
+            if (!own || keep) throw failure(outcome('partial', block))
+          }
+        }
+        let state: ScriptTransactionOutcome['state'] = 'rolled-back'
+        try {
+          await back('ROLLBACK TO SAVEPOINT odg_script')
+          await run(lease.conn, own ? 'ROLLBACK' : 'RELEASE SAVEPOINT odg_script')
+        } catch {
+          // the savepoint is gone, and with it the transaction. A plain statement can only
+          // lose it to a rollback (deadlock, lost connection); inside a procedure who knows
+          broken = true
+          state = guarded ? 'ended' : own ? 'rolled-back' : 'all-undone'
+        }
+        throw failure(outcome(state, blocks && state === 'rolled-back' ? Math.max(0, block) : undefined))
+      }
+      try {
+        await run(lease.conn, own ? 'COMMIT' : 'RELEASE SAVEPOINT odg_script')
+      } catch (err) {
+        const info = toMysqlError(err)
+        await opts.record?.(own ? 'COMMIT' : 'RELEASE SAVEPOINT odg_script', undefined, info)
+        broken = true
+        // a connection lost during COMMIT: nobody can say whether it arrived
+        const state = isFatal(err) ? (own ? 'ended' : 'all-undone') : own ? 'rolled-back' : 'ended'
+        throw new DatabaseError({ ...info, message: `Commit failed: ${info.message}`, transaction: outcome(state) })
+      }
+      const result = lastRows ?? last ?? { kind: 'UTILITY' as const, sql: '', durationMs: 0 }
+      return { ...result, durationMs: Date.now() - startedAt, transaction: outcome('committed', blocks || undefined) }
+    } finally {
+      await settled()
+      this.browseCounts.clear()
+      this.tableKeys.clear()
+      // never back to the pool: a procedure may have left a transaction of its own open
+      if (!own && broken) this.dropTxn(true)
+      letOthersIn()
+      if (!keep) lease.release(broken)
+    }
+  }
+
+  /**
+   * The connection for a script. In the user's transaction their other tabs
+   * wait until the script ends: a statement of theirs in between would be
+   * undone with it, and a Commit would cut it in half.
+   */
+  private async checkoutForScript(key: string): Promise<{ lease: Lease; letOthersIn: () => void }> {
+    let txn: Lease | undefined
+    for (;;) {
+      const lease = await this.checkout(key, { txn })
+      if (lease.owned) return { lease, letOthersIn: () => undefined }
+      txn = this.txnLease!
+      if (this.txnExport) {
+        // another one got in first
+        lease.release()
+        continue
+      }
+      let done!: () => void
+      const gate = new Promise<void>((resolve) => (done = resolve))
+      this.txnExport = gate
+      const letOthersIn = (): void => {
+        if (this.txnExport === gate) this.txnExport = null
+        done()
+      }
+      try {
+        // an import or a save already at work ends first: its savepoint and the script's would mix
+        await this.quiet(txn, 1, key)
+        if (this.txnLease !== txn) throw txnGone()
+        return { lease, letOthersIn }
+      } catch (err) {
+        lease.release()
+        letOthersIn()
+        throw err
+      }
+    }
+  }
+
+  /** one statement of a script transaction; a SELECT is read to its end and shows its first page */
+  private async runInScript(lease: Lease, flight: InFlight, sql: string, pageSize: number): Promise<ExecuteResult> {
+    const startedAt = Date.now()
+    const c = classifyStatement(sql, 'mysql')
+    if (c.kind !== 'SELECT' || !c.producesResult) {
+      const res = await run(lease.conn, sql)
+      await this.noteSession(lease, c.keyword, sql)
+      return this.inlineResult(res, sql, c.kind, startedAt)
+    }
+    const stream = new RowStream(lease.conn, sql)
+    await stream.start()
+    const fields = stream.fields
+    // SELECT … INTO
+    if (!fields) return { kind: 'UTILITY', sql, durationMs: Date.now() - startedAt, message: 'SELECT complete' }
+    const first = await stream.take(pageSize)
+    let total = first.length
+    while (!stream.exhausted) {
+      const chunk = await stream.take(5000)
+      if (chunk.length === 0) break
+      total += chunk.length
+    }
+    // SLEEP ends normally on KILL QUERY
+    if (flight.cancelled) throw cancelledError()
+    const columns = columnsOf(fields)
+    const rows = first.map((r, i) => ({ __rowId: i + 1, ...plainRow(r, fields) }))
+    return {
+      kind: 'SELECT',
+      sql,
+      durationMs: Date.now() - startedAt,
+      columns,
+      page: { columns, rows, hasMore: false, fetched: rows.length, totalRows: total },
+      totalRows: total,
+      rowsAffected: 0
+    }
   }
 
   // -------------------------------------------------------------------------
@@ -728,6 +1012,13 @@ export class MysqlDriverSession implements DriverSession {
   /** a stream on a connection of its own, past its column list */
   private async startStream(sql: string): Promise<{ stream: RowStream; lease: Lease }> {
     const lease = await this.checkout()
+    if (!lease.owned) {
+      lease.release()
+      throw new DatabaseError({
+        message: 'This result came from outside the open transaction — run the query again to page it.',
+        code: 'EFORGE_SESSION_GONE'
+      })
+    }
     const stream = new RowStream(lease.conn, sql)
     try {
       await stream.start()
@@ -749,6 +1040,11 @@ export class MysqlDriverSession implements DriverSession {
 
     await this.evictResults()
     const lease = await this.checkout()
+    if (!lease.owned) {
+      // a transaction was opened in the meantime
+      lease.release()
+      return this.openInTransaction(sessionId, sql, pageSize)
+    }
     const flight: InFlight = { threadId: lease.conn.threadId ?? 0, cancelled: false }
     this.inFlight.set(sessionId, flight)
     let stream: RowStream | undefined
@@ -799,6 +1095,11 @@ export class MysqlDriverSession implements DriverSession {
     pageSize: number
   ): Promise<{ page: QueryPage | null; warning?: string }> {
     const lease = await this.checkout(sessionId)
+    if (lease.owned) {
+      // it was committed or rolled back in the meantime
+      lease.release()
+      return this.openResult(sessionId, sql, pageSize)
+    }
     const flight: InFlight = { threadId: lease.conn.threadId ?? 0, cancelled: false }
     this.inFlight.set(sessionId, flight)
     try {
@@ -840,6 +1141,7 @@ export class MysqlDriverSession implements DriverSession {
       throw new DatabaseError(toMysqlError(err, sql, flight.cancelled))
     } finally {
       this.inFlight.delete(sessionId)
+      lease.release()
     }
   }
 
@@ -987,7 +1289,7 @@ export class MysqlDriverSession implements DriverSession {
   private async countRows(sql: string, timeoutMs: number, onFlight?: (f: InFlight | undefined) => void): Promise<number | undefined> {
     try {
       const body = sql.trim().replace(/;+\s*$/, '')
-      const lease = await this.checkout()
+      const lease = await this.checkout(undefined, { anywhere: true })
       try {
         onFlight?.({ threadId: lease.conn.threadId ?? 0, cancelled: false })
         const r = await run(
@@ -1045,7 +1347,9 @@ export class MysqlDriverSession implements DriverSession {
     if (!flight || !flight.threadId) return { canceled: false, message: 'No running query for this session.' }
     flight.cancelled = true
     try {
-      await this.kill(flight.threadId)
+      const kill = this.kill(flight.threadId)
+      flight.killing = kill.catch(() => undefined)
+      await kill
       return { canceled: true, message: 'Cancellation request sent to the server.' }
     } catch (err) {
       return { canceled: false, message: `Could not cancel: ${toMysqlError(err).message}` }
@@ -1103,19 +1407,36 @@ export class MysqlDriverSession implements DriverSession {
   }
 
   private async endTxn(sql: 'COMMIT' | 'ROLLBACK'): Promise<void> {
-    while (this.txnExport) await this.afterExport()
-    if (!this.txnLease) throw new DatabaseError({ message: 'No transaction is open.' })
+    while (this.txnEnding) await this.txnEnding
     const lease = this.txnLease
-    this.txnLease = null
-    this.txnStartedAt = null
+    if (!lease) throw new DatabaseError({ message: 'No transaction is open.' })
+    let ended!: () => void
+    this.txnEnding = new Promise<void>((resolve) => (ended = resolve))
     let broken = false
+    let mine = false
     try {
+      // what was started before belongs to the transaction. The connection must not go
+      // back to the pool with a statement still on its way: its answer would never come
+      do {
+        while (this.txnExport) {
+          await this.txnExport
+          // those that waited too get in first
+          await new Promise((resolve) => setImmediate(resolve))
+        }
+        await this.quiet(lease, 0)
+      } while (this.txnExport)
+      if (this.txnLease !== lease) throw new DatabaseError({ message: 'The transaction had already ended.' })
+      mine = true
+      this.txnLease = null
+      this.txnStartedAt = null
       await run(lease.conn, sql)
     } catch (err) {
       broken = true
       throw new DatabaseError(toMysqlError(err))
     } finally {
-      lease.release(broken)
+      if (mine) lease.release(broken)
+      this.txnEnding = null
+      ended()
     }
   }
 
@@ -1160,7 +1481,7 @@ export class MysqlDriverSession implements DriverSession {
     const endCount = toEnd ? await count() : undefined
 
     const loadPage = async (): Promise<RunResult> => {
-      const lease = await this.checkout()
+      const lease = await this.checkout(undefined, { anywhere: true })
       const flight: InFlight = { threadId: lease.conn.threadId ?? 0, cancelled: false }
       this.inFlight.set(sessionId, flight)
       try {
@@ -1355,7 +1676,7 @@ export class MysqlDriverSession implements DriverSession {
    * (checkout). One SELECT is one snapshot.
    */
   private async exportStream(sql: string, req: ExportRequest, hooks: ExportHooks): Promise<ExportResult> {
-    while (this.txnExport) await this.afterExport()
+    while (this.txnEnding || this.txnExport) await (this.txnEnding ?? this.txnExport)
     let done = (): void => undefined
     const txn = this.txnLease
     if (txn) {
@@ -1940,7 +2261,7 @@ export class MysqlDriverSession implements DriverSession {
    */
   async explain(sql: string, analyze: boolean): Promise<ExplainResult> {
     const startedAt = Date.now()
-    const lease = await this.checkout()
+    const lease = await this.checkout(undefined, { anywhere: true })
     const key = randomUUID()
     const flight: InFlight = { threadId: lease.conn.threadId ?? 0, cancelled: false }
     this.inFlight.set(key, flight)
