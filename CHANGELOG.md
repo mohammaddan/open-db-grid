@@ -3,6 +3,12 @@
 What changed in each version. The release pages on GitHub are filled from this file:
 every version needs its own `## [version] - date` section before it is tagged.
 
+## [0.36.1] - 2026-12-29
+
+### Changed
+- **Copy the selected rows:** tick rows in the grid, then click CSV, JSON or TSV and choose **Copy to clipboard**. Only those rows are copied, with the grid's column order, sorting and unsaved changes. Before, the whole result was copied.
+- With nothing ticked, the menu still offers all rows, or only this page of a large table, and now says which.
+
 ## [0.36.0] - 2026-12-29
 
 ### Added
