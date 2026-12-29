@@ -479,8 +479,9 @@ until it ends. There, a MySQL query tab exports its first 100,000 rows and says 
 has them all. SQLite can't interrupt a sort inside a transaction, so Stop waits for it; and
 while it exports, saving changes to the same file may have to wait and fail as busy (not with `journal_mode` WAL).
 
-Each format can also be **copied to the clipboard**: click CSV, JSON or TSV and choose. The text is the same as in
-the file, up to 50 MB; stopped, failed or too large, the clipboard keeps what it had.
+**Copy to the clipboard**: tick rows in the grid, click CSV, JSON or TSV and choose **Copy to clipboard**: only the
+selected rows are copied, as the grid shows them (column order, sort and unsaved changes). With nothing ticked, the menu
+offers all rows, up to 50 MB; stopped, failed or too large, the clipboard keeps what it had.
 
 **Export Tables…** (right-click a schema, a database or its Tables folder, or the command palette) saves several tables into
 a folder, one file each, named after the table (`a/b` becomes `a_b.csv`; names that differ only in case get a number). Views and
@@ -513,7 +514,7 @@ Hints in the toolbar, tooltips and command palette always show the keys in effec
 ## 9. Running the tests
 
 ```bash
-npm run test:unit                    # 440 unit tests (no external deps)
+npm run test:unit                    # 441 unit tests (no external deps)
 
 npm run db:up                        # dockerized PostgreSQL 16 on 127.0.0.1:54329
 npm run db:mysql:up                  # dockerized MySQL 8.4 on 127.0.0.1:33069

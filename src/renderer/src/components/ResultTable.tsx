@@ -38,6 +38,8 @@ import {
   type EditorTab
 } from '@renderer/state/editor'
 import { useUiStore } from '@renderer/state/ui'
+import { copyText as copyToClipboard } from '@renderer/lib/clipboard'
+import { rowsToText } from '@shared/export/encode'
 import type { PendingEdit, QueryColumn } from '@shared/models/explorer'
 import type { ForeignKeyRef, ResultRow } from '@shared/models/result'
 import type { FilterCondition } from '@shared/sql/filters'
@@ -586,13 +588,32 @@ export function ResultTable(props: Props): JSX.Element {
     const filtered = tab.appliedFilters.some((f) => f.enabled)
     const all = (filtered ? 'all rows matching the filters' : 'all rows') + (totalRows !== undefined ? count(totalText(totalRows)) : '')
     const thisPage = 'this page only' + count((page?.rows.length ?? 0).toLocaleString())
-    const items = (to: 'file' | 'clipboard', what: string): ContextMenuItem[] => {
+    const selected = displayRows.filter((r) => selectedRows.has(r.__rowId))
+    if (selected.length > 0) {
+      const rows = selected.length === 1 ? '1 selected row' : `${selected.length.toLocaleString()} selected rows`
+      exportMenu.open(
+        e,
+        [
+          ...items('file', 'Save to file'),
+          { label: `Copy to clipboard: ${rows}`, icon: <Copy size={12} />, separatorBefore: true, action: () => void copySelectedAs(format, selected, rows) }
+        ],
+        { x: at.left, y: at.bottom + 4 }
+      )
+      return
+    }
+    exportMenu.open(
+      e,
+      [...items('file', 'Save to file'), ...items('clipboard', 'Copy to clipboard')],
+      { x: at.left, y: at.bottom + 4 }
+    )
+
+    function items(to: 'file' | 'clipboard', what: string): ContextMenuItem[] {
       const icon = to === 'file' ? <Download size={12} /> : <Copy size={12} />
       const more = to === 'file' ? '…' : ''
       if (onePage) {
         return [
           {
-            label: what + more,
+            label: to === 'clipboard' ? `${what}: all rows` : what + more,
             icon,
             separatorBefore: to === 'clipboard',
             action: () => props.onExport(format, tab.kind === 'browse' ? 'all' : undefined, to)
@@ -604,11 +625,16 @@ export function ResultTable(props: Props): JSX.Element {
         { label: `${what}: ${thisPage}${more}`, icon, action: () => props.onExport(format, 'page', to) }
       ]
     }
-    exportMenu.open(
-      e,
-      [...items('file', 'Save to file'), ...items('clipboard', 'Copy to clipboard')],
-      { x: at.left, y: at.bottom + 4 }
-    )
+  }
+
+  /** the ticked rows as the grid shows them: its column order, search, sort and unsaved changes */
+  async function copySelectedAs(format: 'csv' | 'json' | 'tsv', rows: ResultRow[], what: string): Promise<void> {
+    const text = rowsToText(format, orderedColumns, rows, { nullAs: settings.results.exportNull })
+    const toast = useUiStore.getState().pushToast
+    const unsaved = rows.some((r) => r.__rowId < 0 || tab.pending.some((p) => p.rowKey === r.__rowId))
+    if (await copyToClipboard(text)) {
+      toast('success', `Copied to the clipboard (${format.toUpperCase()}): ${what}.${unsaved ? ' Unsaved changes in the grid are included.' : ''}`)
+    } else toast('error', 'The rows could not be copied to the clipboard.')
   }
 
   // -- render -----------------------------------------------------------------
@@ -772,7 +798,7 @@ export function ResultTable(props: Props): JSX.Element {
               className="btn"
               onClick={(e) => startExport(e, format)}
               disabled={!tab.result?.sessionId}
-              title={`Export as ${format.toUpperCase()}: save to a file or copy to the clipboard`}
+              title={`${format.toUpperCase()}: save to a file, or copy the selected rows to the clipboard`}
               aria-haspopup="menu"
             >
               <Download size={12} /> {format.toUpperCase()}

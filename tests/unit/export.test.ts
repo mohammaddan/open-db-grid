@@ -1,7 +1,7 @@
 // CSV and TSV text of exports, and what the app's own reader makes of it.
 
 import { describe, expect, it } from 'vitest'
-import { encoderFor } from '@main/database/postgresExport'
+import { encoderFor, rowsToText } from '@shared/export/encode'
 import { CsvReader } from '@shared/import/parse'
 import type { QueryColumn } from '@shared/models/result'
 
@@ -28,5 +28,14 @@ describe('CSV and TSV exports', () => {
     const e = encoderFor({ format: 'csv' })
     const r = new CsvReader(',')
     expect(r.push(e.row({ a: null }, cols.slice(0, 1), true) + e.row({ a: '' }, cols.slice(0, 1), false)).map((x) => x.values)).toEqual([['']])
+  })
+})
+
+describe('selected rows as text', () => {
+  const rows = [{ __rowId: 4, id: 1, name: 'a, "b"' }, { __rowId: -1, id: null }]
+  it('writes the given columns in their order, as an export does', () => {
+    expect(rowsToText('csv', ['name', 'id'], rows)).toBe('name,id\n"a, ""b""",1\n,\n')
+    expect(rowsToText('tsv', ['id', 'name'], rows, { nullAs: 'word' })).toBe('id\tname\n1\t"a, ""b"""\nNULL\tNULL\n')
+    expect(rowsToText('json', ['name', 'id'], rows)).toBe('[\n{"name":"a, \\"b\\"","id":1},\n{"name":null,"id":null}\n]\n')
   })
 })

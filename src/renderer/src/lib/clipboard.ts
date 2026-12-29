@@ -1,7 +1,8 @@
 // Clipboard helper with graceful degradation in non-focused windows.
-export async function copyText(text: string): Promise<void> {
+export async function copyText(text: string): Promise<boolean> {
   try {
     await navigator.clipboard.writeText(text)
+    return true
   } catch {
     const ta = document.createElement('textarea')
     ta.value = text
@@ -10,11 +11,12 @@ export async function copyText(text: string): Promise<void> {
     document.body.appendChild(ta)
     ta.select()
     try {
-      document.execCommand('copy')
+      return document.execCommand('copy')
     } catch {
-      /* ignore */
+      return false
+    } finally {
+      document.body.removeChild(ta)
     }
-    document.body.removeChild(ta)
   }
 }
 

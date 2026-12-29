@@ -4,6 +4,7 @@
 // place it can go (exportClipboard.ts).
 
 import type { QueryColumn, ExportRequest, ExportResult } from '@shared/models/result'
+import { encoderFor } from '@shared/export/encode'
 import { DatabaseError } from './errors'
 import { openWholeFile, type WholeFile } from './exportFile'
 
@@ -78,44 +79,4 @@ export async function streamExport(
     throw err
   }
   return { rows, bytes, durationMs: Date.now() - startedAt }
-}
-
-/** CSV and TSV are written so that the app's own import, and PostgreSQL's COPY … CSV, read them back */
-export function encoderFor({ format, options }: Pick<ExportRequest, 'format' | 'options'>) {
-  if (format === 'json') {
-    return {
-      header: (_cols: QueryColumn[]): string => '',
-      row: (row: Record<string, unknown>, _cols: QueryColumn[], _first: boolean): string =>
-        JSON.stringify(row, (k, v) => (k === '__rowId' ? undefined : v))
-    }
-  }
-  const sep = format === 'csv' ? ',' : '\t'
-  const nullText = options?.nullAs === 'word' ? 'NULL' : ''
-
-  return {
-    header(cols: QueryColumn[]): string {
-      return cols
-        .map((c, i) => (i > 0 ? sep : '') + quote(c.name, sep))
-        .join('') + '\n'
-    },
-    row(row: Record<string, unknown>, cols: QueryColumn[], _first: boolean): string {
-      const parts = cols.map((c, i) => {
-        const value = row[c.name]
-        if (value === null || value === undefined) return nullText
-        return quote(formatValue(value), sep)
-      })
-      return parts.join(sep) + '\n'
-    }
-  }
-}
-
-/** empty text is "", since an empty cell means NULL; the text NULL is quoted, to differ from the word */
-function quote(value: string, sep: string): string {
-  return value === '' || value === 'NULL' || value.includes(sep) || /["\n\r]/.test(value) ? `"${value.replace(/"/g, '""')}"` : value
-}
-
-function formatValue(value: unknown): string {
-  if (value instanceof Date) return value.toISOString()
-  if (typeof value === 'object') return JSON.stringify(value)
-  return String(value)
 }
