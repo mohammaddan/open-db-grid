@@ -3,6 +3,15 @@
 What changed in each version. The release pages on GitHub are filled from this file:
 every version needs its own `## [version] - date` section before it is tagged.
 
+## [0.36.5] - 2026-12-30
+
+### Added
+- **Tab picks a suggestion:** in the query editor, `Tab` now inserts the chosen suggestion, like `Enter`. With no menu open it still indents.
+
+### Fixed
+- **Find/replace colours:** the find/replace panel in the query editor now follows the theme, and so do the marked matches.
+- **Text fields on light themes:** a text field no longer turns dark blue while you type in it.
+
 ## [0.36.4] - 2026-12-30
 
 ### Changed
