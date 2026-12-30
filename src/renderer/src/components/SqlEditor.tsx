@@ -2,7 +2,7 @@
 // Registers an EditorSelectionHandle per tab so commands (format, run) can
 // manipulate the document without reaching into CM internals.
 
-import { useEffect, useRef } from 'react'
+import { useEffect, useRef, type MouseEvent } from 'react'
 import {
   EditorView,
   keymap,
@@ -198,7 +198,26 @@ export function SqlEditor(props: Props): JSX.Element {
         '.cm-activeLineGutter': { background: 'var(--active-line)', color: 'var(--fg-muted)' },
         '.cm-selectionMatch': { background: 'var(--active-bg)' },
         '.cm-foldGutter span': { color: 'var(--fg-dim)' },
-        '.cm-foldGutter span:hover': { color: 'var(--fg)' }
+        '.cm-foldGutter span:hover': { color: 'var(--fg)' },
+        // the suggestion menu, like the app's other menus (.ctx-menu)
+        '.cm-tooltip': {
+          backgroundColor: 'var(--panel-bg)',
+          color: 'var(--fg)',
+          border: '1px solid var(--border-strong)',
+          borderRadius: '7px',
+          boxShadow: '0 10px 28px var(--shadow)'
+        },
+        '.cm-tooltip.cm-tooltip-autocomplete': { padding: '4px' },
+        '.cm-tooltip.cm-tooltip-autocomplete > ul': { fontFamily: 'var(--font-mono)' },
+        '.cm-tooltip.cm-tooltip-autocomplete > ul > li': { padding: '3px 6px', borderRadius: '4px' },
+        '.cm-tooltip.cm-tooltip-autocomplete > ul > li:hover': { backgroundColor: 'var(--hover-bg)' },
+        '.cm-tooltip.cm-tooltip-autocomplete > ul > li[aria-selected]': {
+          backgroundColor: 'var(--active-bg)',
+          color: 'var(--accent)'
+        },
+        '.cm-completionIcon': { color: 'var(--fg-muted)', opacity: '1' },
+        '.cm-completionDetail': { color: 'var(--fg-muted)' },
+        '.cm-completionMatchedText': { textDecoration: 'none', fontWeight: '700' }
       })
     ]
 
@@ -259,7 +278,18 @@ export function SqlEditor(props: Props): JSX.Element {
     }
   }, [props.doc])
 
-  return <div className="sql-editor" ref={hostRef} />
+  /** CodeMirror takes clicks below the last row, except in the number column */
+  const clickBelowGutter = (e: MouseEvent<HTMLDivElement>): void => {
+    const view = viewRef.current
+    if (!view || e.button !== 0 || !(e.target as Element).closest('.cm-gutters')) return
+    const end = view.state.doc.length
+    if (e.clientY <= view.documentTop + view.lineBlockAt(end).bottom) return
+    e.preventDefault() // the browser would take the focus away again
+    view.dispatch({ selection: { anchor: e.shiftKey ? view.state.selection.main.anchor : end, head: end } })
+    view.focus()
+  }
+
+  return <div className="sql-editor" ref={hostRef} onMouseDown={clickBelowGutter} />
 }
 
 /** highlighting by the connection's engine: MySQL has backticks and # comments */

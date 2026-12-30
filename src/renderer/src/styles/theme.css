@@ -1954,6 +1954,12 @@
    CodeMirror Editor Theming
    =========================================================================== */
 
+/* without a height the editor is only as tall as its text: no scrolling, and
+   nothing to click below the last row */
+.sql-editor {
+  height: 100%;
+}
+
 .cm-editor {
   height: 100%;
   font-family: var(--font-mono);
