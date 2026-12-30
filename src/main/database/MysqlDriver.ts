@@ -2057,8 +2057,8 @@ export class MysqlDriverSession implements DriverSession {
     return this.withLease((l) => mysqlStructure(this.q(l), schema, table))
   }
 
-  searchTables(query: string): Promise<TableSearchResult[]> {
-    return this.withLease((l) => mysqlSearchTables(this.q(l), query))
+  searchTables(query: string, loose = false): Promise<TableSearchResult[]> {
+    return this.withLease((l) => mysqlSearchTables(this.q(l), query, loose))
   }
 
   /** result columns carry no table ids on MySQL */

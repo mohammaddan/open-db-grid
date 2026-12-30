@@ -1499,8 +1499,8 @@ export class SqliteDriverSession implements DriverSession {
     return this.read((c) => sqliteStructure(c, schema, table))
   }
 
-  searchTables(query: string): Promise<TableSearchResult[]> {
-    return this.read((c) => sqliteSearchTables(c, query))
+  searchTables(query: string, loose = false): Promise<TableSearchResult[]> {
+    return this.read((c) => sqliteSearchTables(c, query, loose))
   }
 
   async foreignKeysForTables(tableOids: number[]): Promise<RelationForeignKey[]> {

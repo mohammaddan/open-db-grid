@@ -351,17 +351,18 @@ export async function mysqlStructure(db: MyQuery, schema: string, table: string)
   }
 }
 
-export async function mysqlSearchTables(db: MyQuery, query: string): Promise<TableSearchResult[]> {
+export async function mysqlSearchTables(db: MyQuery, query: string, loose = false): Promise<TableSearchResult[]> {
   const text = query.trim()
-  const pattern = '%' + text.replace(/[!%_]/g, (m) => '!' + m) + '%'
+  const literal = (s: string): string => s.replace(/[!%_]/g, (m) => '!' + m)
+  const pattern = '%' + (loose ? [...text].map(literal).join('%') : literal(text)) + '%'
   const rows = await db.rows<{ schema: string; name: string; type: string; comment: string | null }>(
     `SELECT TABLE_SCHEMA AS \`schema\`, TABLE_NAME AS name, TABLE_TYPE AS type, TABLE_COMMENT AS comment
        FROM information_schema.TABLES
       WHERE TABLE_SCHEMA ${NOT_SYSTEM}
         AND (? = '' OR LOWER(TABLE_NAME) LIKE LOWER(?) ESCAPE '!')
-      ORDER BY TABLE_NAME
+      ORDER BY ${loose ? 'COALESCE(NULLIF(LOCATE(LOWER(?), LOWER(TABLE_NAME)), 0), 1000), CHAR_LENGTH(TABLE_NAME),' : ''} TABLE_NAME
       LIMIT 200`,
-    [text, pattern]
+    loose ? [text, pattern, text] : [text, pattern]
   )
   return rows.map((r) => ({
     schema: r.schema,

@@ -114,7 +114,8 @@ export interface RendererApi {
       options?: BrowseOptions
     ) => Promise<ExecuteResult>
     structure: (connectionId: string, target: BrowseTarget) => Promise<TableStructureInfo>
-    searchTables: (connectionId: string, query: string) => Promise<TableSearchResult[]>
+    /** loose: the letters in their order are enough */
+    searchTables: (connectionId: string, query: string, loose?: boolean) => Promise<TableSearchResult[]>
     /** columns of a table as a query would find it; empty when there is none (editor suggestions) */
     columns: (connectionId: string, target: { schema?: string; table: string }) => Promise<TableColumnMeta[]>
     foreignKeys: (connectionId: string, tableOids: number[]) => Promise<RelationForeignKey[]>

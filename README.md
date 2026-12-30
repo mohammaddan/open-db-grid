@@ -503,9 +503,9 @@ inside a MySQL transaction, a JSON `null` is exported as NULL and very large num
 **Suggestions** in the query editor: after a table's name or alias and a dot (`p.` in `select p. from parcel p`) the
 menu lists that table's columns with their types, read from the database when needed, so the explorer doesn't have to be
 opened first. After `FROM`, `JOIN`, `INTO` and `UPDATE` it searches the
-database's tables. Elsewhere it lists the columns of all tables in the query, the aliases, the tables the explorer has
-loaded and keywords. After a schema and a dot it lists the schema's tables and views. Columns of subqueries and CTEs
-aren't suggested.
+database's tables. Elsewhere it lists the columns of all tables in the query, the aliases, tables (from the third
+letter) and keywords. After a schema and a dot it lists the schema's tables and views. Columns of subqueries and CTEs
+aren't suggested. The letters only have to come in order: `walletshipm` finds `walletorder_shipment`.
 
 **Settings** (`Ctrl+,`, the gear in the toolbar, or the command palette): editor font and tab
 size, rows per page, the "load more" row limit and NULL in exports, SQL formatting with a live preview, safety
@@ -525,7 +525,7 @@ npm run test:unit                    # 470 unit tests (no external deps)
 
 npm run db:up                        # dockerized PostgreSQL 16 on 127.0.0.1:54329
 npm run db:mysql:up                  # dockerized MySQL 8.4 on 127.0.0.1:33069
-npm run test:integration             # 597 tests: 206 PostgreSQL, 193 MySQL, 198 SQLite
+npm run test:integration             # 600 tests: 207 PostgreSQL, 194 MySQL, 199 SQLite
 npm run db:down
 npm run db:mysql:down
 

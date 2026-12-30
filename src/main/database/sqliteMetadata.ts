@@ -352,17 +352,28 @@ export async function sqliteStructure(c: SqliteConn, schema: string, table: stri
   }
 }
 
-export async function sqliteSearchTables(c: SqliteConn, query: string): Promise<TableSearchResult[]> {
+export async function sqliteSearchTables(c: SqliteConn, query: string, loose = false): Promise<TableSearchResult[]> {
   const text = query.trim().toLowerCase()
   const out: TableSearchResult[] = []
+  const inOrder = (name: string): boolean => {
+    let from = 0
+    return [...text].every((ch) => (from = name.indexOf(ch, from) + 1) > 0)
+  }
   for (const schema of await databases(c)) {
     for (const kind of ['table', 'view'] as const) {
       for (const name of await tableNames(c, schema, kind)) {
-        if (name.toLowerCase().includes(text)) out.push({ schema, name, kind })
+        const lower = name.toLowerCase()
+        if (lower.includes(text) || (loose && inOrder(lower))) out.push({ schema, name, kind })
       }
     }
   }
-  return out.sort((a, b) => a.name.localeCompare(b.name)).slice(0, 200)
+  const rank = (name: string): number => {
+    const at = name.toLowerCase().indexOf(text)
+    return at < 0 ? 1000 : at
+  }
+  return out
+    .sort((a, b) => (loose ? rank(a.name) - rank(b.name) || a.name.length - b.name.length : 0) || a.name.localeCompare(b.name))
+    .slice(0, 200)
 }
 
 /** the row count ANALYZE stored, for a table too big to count now */

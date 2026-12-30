@@ -721,6 +721,18 @@ describe('what SQLite connections do not offer yet', () => {
 })
 
 describe('columns for the suggestion menu', () => {
+  it('finds tables by letters in their order when asked, closer names first', async () => {
+    const path = join(dir, 'loose.db')
+    outside((db) => db.exec('CREATE TABLE walletorder_shipment (a); CREATE TABLE walletorder (a); CREATE TABLE big_wallet (a)'), path)
+    const s = await connect(path)
+    const find = async (text: string, loose?: boolean): Promise<string[]> => (await s.searchTables(text, loose)).map((t) => t.name)
+    expect(await find('walletshipm', true)).toEqual(['walletorder_shipment'])
+    expect(await find('WalletShipm', true)).toEqual(['walletorder_shipment'])
+    expect(await find('walletshipm')).toEqual([])
+    expect(await find('wallet', true)).toEqual(['walletorder', 'walletorder_shipment', 'big_wallet'])
+    expect(await find('shipwallet', true)).toEqual([])
+  })
+
   it('looks where SQLite does: temp, main, then attached files', async () => {
     const path = join(dir, 'suggest.db')
     const other = join(dir, 'suggest-other.db')

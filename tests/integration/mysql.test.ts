@@ -545,6 +545,15 @@ run('MySQL edits and export', () => {
 })
 
 describe.skipIf(!hasMysql)('MySQL: columns for the suggestion menu', () => {
+  it('finds tables by letters in their order when asked, closer names first', async () => {
+    const find = async (text: string, loose?: boolean): Promise<string[]> => (await session.searchTables(text, loose)).map((t) => t.name)
+    expect(await find('myitms', true)).toContain('my_items')
+    expect(await find('MYITMS', true)).toContain('my_items')
+    expect(await find('myitms')).toEqual([])
+    expect((await find('my_items', true))[0]).toBe('my_items')
+    expect(await find('my%items', true)).toEqual([])
+  })
+
   it('finds a table in the current database or the one named', async () => {
     const names = async (schema: string | undefined, table: string): Promise<string[]> =>
       (await session.columnsInQuery(schema, table)).map((c) => c.name)

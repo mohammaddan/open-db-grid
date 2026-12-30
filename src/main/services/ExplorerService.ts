@@ -88,9 +88,9 @@ export class ExplorerService {
     return session.columnsInQuery(target.schema, target.table)
   }
 
-  async searchTables(connectionId: string, query: string): Promise<TableSearchResult[]> {
+  async searchTables(connectionId: string, query: string, loose = false): Promise<TableSearchResult[]> {
     const session = await this.connections.ensureSession(connectionId)
-    return session.searchTables(query)
+    return session.searchTables(query, loose)
   }
 }
 

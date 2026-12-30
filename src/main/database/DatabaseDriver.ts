@@ -131,7 +131,8 @@ export interface DriverSession {
   /** The columns of a table named in a query: without a schema, the one the session would read. Empty when there is none. */
   columnsInQuery(schema: string | undefined, table: string): Promise<TableColumnMeta[]>
   tableStructure(schema: string, table: string): Promise<TableStructureInfo>
-  searchTables(query: string): Promise<TableSearchResult[]>
+  /** `loose`: the letters in their order are enough, so walletshipm finds walletorder_shipment; closer matches first */
+  searchTables(query: string, loose?: boolean): Promise<TableSearchResult[]>
   /** outgoing foreign keys of the given tables, for linking query results */
   foreignKeysForTables(tableOids: number[]): Promise<RelationForeignKey[]>
   planForSelect(sql: string, resultColumnNames: string[]): Promise<SafeEditPlan>

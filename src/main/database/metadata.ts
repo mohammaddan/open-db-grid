@@ -646,9 +646,12 @@ export async function getTableStructure(
 
 export async function searchTables(
   q: SqlClient,
-  query: string
+  query: string,
+  loose = false
 ): Promise<TableSearchResult[]> {
   const qClean = query.trim()
+  // each letter as itself: _ and % would match anything
+  const letters = '%' + [...qClean].map((c) => c.replace(/[!%_]/, '!$&') + '%').join('')
   const r = await q.query<{ schema: string; name: string; kind: 'table' | 'view' | 'matview'; comment: string | null }>(
     `SELECT n.nspname AS schema, c.relname AS name,
             CASE c.relkind WHEN 'r' THEN 'table' WHEN 'p' THEN 'table' WHEN 'v' THEN 'view' WHEN 'm' THEN 'matview' END AS kind,
@@ -657,10 +660,11 @@ export async function searchTables(
        JOIN pg_namespace n ON n.oid = c.relnamespace
       WHERE n.nspname !~ '^pg_' AND n.nspname <> 'information_schema'
         AND c.relkind IN ('r', 'p', 'v', 'm')
-        AND ($1 = '' OR c.relname ILIKE ('%' || $1 || '%'))
-      ORDER BY c.relname
+        AND ($1 = '' OR CASE WHEN $2 THEN c.relname ILIKE $3 ESCAPE '!' ELSE c.relname ILIKE ('%' || $1 || '%') END)
+      ORDER BY CASE WHEN NOT $2 THEN 0 ELSE COALESCE(NULLIF(strpos(lower(c.relname), lower($1)), 0), 1000) END,
+               CASE WHEN $2 THEN length(c.relname) END, c.relname
       LIMIT 200`,
-    [qClean]
+    [qClean, loose, letters]
   )
   return r.rows.map((row) => ({
     schema: row.schema,

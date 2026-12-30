@@ -1868,11 +1868,11 @@ async tableColumns(schema: string, table: string): Promise<TableColumnMeta[]> {
     }
   }
 
-  async searchTables(query: string): Promise<TableSearchResult[]> {
+  async searchTables(query: string, loose = false): Promise<TableSearchResult[]> {
     const lease = await this.checkout()
     const client = lease.client
     try {
-      return await searchTables(client, query)
+      return await searchTables(client, query, loose)
     } catch (err) {
       throw toQueryErrorInfo(err)
     } finally {

@@ -13,6 +13,8 @@ import type { ExplorerNode } from '@shared/models/explorer'
 /** short, so that a column added a moment ago shows up */
 const KEEP_MS = 15_000
 const MAX_TABLES = 12
+/** outside FROM and the like, shorter words mean columns and keywords */
+const SEARCH_FROM_LETTERS = 3
 
 const cache = new Map<string, { at: number; value: Promise<Completion[]> }>()
 
@@ -53,12 +55,12 @@ function tablesOf(connectionId: string, schema: string, dialect: SqlDialect): Pr
   })
 }
 
-/** tables of any schema with this text in their name; those outside the default schema are written with theirs */
+/** tables of any schema whose name has these letters in this order; those outside the default schema are written with theirs */
 function searchTables(connectionId: string, text: string, dialect: SqlDialect): Promise<Completion[]> {
   const database = useConnectionsStore.getState().connections.find((c) => c.id === connectionId)?.config.database
   const usual = dialect === 'postgresql' ? 'public' : dialect === 'sqlite' ? 'main' : database
   return remember(connectionId, JSON.stringify(['search', text.toLowerCase()]), async () =>
-    (await window.api.explorer.searchTables(connectionId, text)).map((t) => ({
+    (await window.api.explorer.searchTables(connectionId, text, true)).map((t) => ({
       ...written(t.name, dialect),
       ...(t.schema === usual ? { boost: 1 } : { apply: `${nameForSql(t.schema, dialect)}.${nameForSql(t.name, dialect)}` }),
       type: 'class',
@@ -109,7 +111,9 @@ export function schemaCompletions(getConnId: () => string | null) {
     }
 
     const options = scope.path.length > 0 ? await afterDot() : await plainNames()
-    return options.length === 0 ? null : { from: scope.from, options, validFor: /^[\w$\u0080-\uffff]*$/ }
+    if (options.length === 0) return null
+    // after a dot the list is complete; plain words search again as they grow
+    return { from: scope.from, options, ...(scope.path.length > 0 ? { validFor: /^[\w$\u0080-\uffff]*$/ } : {}) }
 
     async function afterDot(): Promise<Completion[]> {
       const path = scope!.path
@@ -127,12 +131,18 @@ export function schemaCompletions(getConnId: () => string | null) {
 
     async function plainNames(): Promise<Completion[]> {
       const tables = scope!.tables.filter((t) => !t.derived).slice(0, MAX_TABLES)
-      const lists = await Promise.all(tables.map((t) => columnsOf(connectionId!, t, dialect)))
+      const text = ctx.state.sliceDoc(scope!.from, ctx.pos)
+      const [found, ...lists] = await Promise.all([
+        text.length < SEARCH_FROM_LETTERS ? [] : searchTables(connectionId!, text, dialect),
+        ...tables.map((t) => columnsOf(connectionId!, t, dialect))
+      ])
       const columns = lists.flatMap((list, i) => list.map((c) => ({ ...c, detail: `${tables[i].name} · ${c.detail}`, boost: 2 })))
       const aliases = scope!.tables
         .filter((t) => t.name !== t.table || t.derived)
         .map((t): Completion => ({ ...written(t.name, dialect), type: 'variable', detail: t.derived ? 'subquery' : t.table, boost: 1 }))
-      return [...columns, ...aliases, ...explorerNames(connectionId!, dialect, columns.length === 0)]
+      const names = new Set(found.map((t) => t.label))
+      const explorer = explorerNames(connectionId!, dialect, columns.length === 0).filter((o) => o.type !== 'class' || !names.has(o.label))
+      return [...columns, ...aliases, ...found, ...explorer]
     }
   }
 }

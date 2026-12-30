@@ -135,6 +135,18 @@ describe.skipIf(!hasPg)('columns for the suggestion menu', () => {
     expect(await names(undefined, 'mv_user_stats')).toEqual(['total'])
   })
 
+  it('finds tables by letters in their order when asked, closer names first', async () => {
+    const find = async (text: string, loose?: boolean): Promise<string[]> => (await session.searchTables(text, loose)).map((t) => t.name)
+    expect(await find('ordite', true)).toContain('order_items')
+    expect(await find('ORDITE', true)).toContain('order_items')
+    expect(await find('ordite')).toEqual([])
+    expect(await find('itemsorder', true)).not.toContain('order_items')
+    expect((await find('users', true))[0]).toBe('users')
+    // _ and % are letters of the name, not wildcards
+    expect(await find('order%', true)).toEqual([])
+    expect(await find('order_', true)).toContain('order_items')
+  })
+
   it('has nothing for unknown names, and leaves an open transaction usable', async () => {
     await session.begin()
     try {
