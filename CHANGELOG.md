@@ -3,6 +3,12 @@
 What changed in each version. The release pages on GitHub are filled from this file:
 every version needs its own `## [version] - date` section before it is tagged.
 
+## [0.36.4] - 2026-12-30
+
+### Changed
+- **Suggestions match skipped letters:** `walletshipm` now suggests `walletorder_shipment`. The letters only have to come in order, in upper or lower case, and closer names come first. Works on PostgreSQL, MySQL and SQLite.
+- **Tables anywhere in a query:** the menu suggests tables from the third letter wherever you type, not only after `FROM`, `JOIN`, `INTO` and `UPDATE`.
+
 ## [0.36.3] - 2026-12-30
 
 ### Fixed
