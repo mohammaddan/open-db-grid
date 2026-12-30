@@ -3,6 +3,13 @@
 What changed in each version. The release pages on GitHub are filled from this file:
 every version needs its own `## [version] - date` section before it is tagged.
 
+## [0.36.2] - 2026-12-30
+
+### Fixed
+- **Click anywhere in the query editor:** the empty area below the text is now clickable, and a click there puts the cursor at the end of the last row.
+- **Long queries scroll:** a query longer than the editor was cut off and could not be scrolled.
+- **Suggestion menu colours:** the menu now follows the theme, instead of a light grey box on every theme.
+
 ## [0.36.1] - 2026-12-29
 
 ### Changed
