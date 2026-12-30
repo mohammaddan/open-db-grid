@@ -719,3 +719,24 @@ describe('what SQLite connections do not offer yet', () => {
     }
   })
 })
+
+describe('columns for the suggestion menu', () => {
+  it('looks where SQLite does: temp, main, then attached files', async () => {
+    const path = join(dir, 'suggest.db')
+    const other = join(dir, 'suggest-other.db')
+    outside((db) => db.exec('CREATE TABLE t (id INTEGER PRIMARY KEY, a); CREATE VIEW v AS SELECT a FROM t'), path)
+    outside((db) => db.exec('CREATE TABLE t (b); CREATE TABLE far (c)'), other)
+    const s = await connect(path)
+    const names = async (schema: string | undefined, table: string): Promise<string[]> =>
+      (await s.columnsInQuery(schema, table)).map((c) => c.name)
+    await s.execute(`ATTACH '${other}' AS o`)
+    expect(await names(undefined, 'T')).toEqual(['id', 'a'])
+    expect(await names(undefined, 'v')).toEqual(['a'])
+    expect(await names('O', 't')).toEqual(['b'])
+    expect(await names(undefined, 'far')).toEqual(['c'])
+    expect(await names(undefined, 'nowhere')).toEqual([])
+    expect(await names('nowhere', 't')).toEqual([])
+    await s.execute('CREATE TEMP TABLE t (z)')
+    expect(await names(undefined, 't')).toEqual(['z'])
+  })
+})

@@ -128,6 +128,8 @@ export interface DriverSession {
   // metadata (lazy-loaded and cached inside the driver)
   explore(source: ExploreSource, forceRefresh?: boolean): Promise<ExplorerNode[]>
   tableColumns(schema: string, table: string): Promise<TableColumnMeta[]>
+  /** The columns of a table named in a query: without a schema, the one the session would read. Empty when there is none. */
+  columnsInQuery(schema: string | undefined, table: string): Promise<TableColumnMeta[]>
   tableStructure(schema: string, table: string): Promise<TableStructureInfo>
   searchTables(query: string): Promise<TableSearchResult[]>
   /** outgoing foreign keys of the given tables, for linking query results */

@@ -30,6 +30,7 @@ import { checkMatch, mappedColumns, mergeStaged, stagingFor, type Staging } from
 import type { CopyFileInput } from './postgresImport'
 import { SqliteError, SqliteProcess, SqliteStopped, type SqliteConn } from './SqliteProcess'
 import {
+  databases as sqliteDatabases,
   exploreSqlite,
   sqliteImportKeys,
   sqliteEstimateRows,
@@ -1479,6 +1480,19 @@ export class SqliteDriverSession implements DriverSession {
 
   tableColumns(schema: string, table: string): Promise<TableColumnMeta[]> {
     return this.read(async (c) => (await sqliteTable(c, schema, table)).columns)
+  }
+
+  columnsInQuery(schema: string | undefined, table: string): Promise<TableColumnMeta[]> {
+    return this.read(async (c) => {
+      const all = await sqliteDatabases(c)
+      // SQLite looks in temp, then main, then the attached files in their order
+      const order = schema === undefined ? ['temp', ...all.filter((d) => d !== 'temp')] : all.filter((d) => d.toLowerCase() === schema.toLowerCase())
+      for (const db of order) {
+        const { columns } = await sqliteTable(c, db, table)
+        if (columns.length > 0) return columns
+      }
+      return []
+    })
   }
 
   tableStructure(schema: string, table: string): Promise<TableStructureInfo> {

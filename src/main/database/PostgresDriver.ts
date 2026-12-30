@@ -1596,6 +1596,25 @@ async tableColumns(schema: string, table: string): Promise<TableColumnMeta[]> {
     }
   }
 
+  async columnsInQuery(schema: string | undefined, table: string): Promise<TableColumnMeta[]> {
+    const lease = await this.checkout()
+    try {
+      // as written first, then as an unquoted name is read: in lower case
+      const lower = [schema?.toLowerCase(), table.toLowerCase()] as const
+      const spellings = lower[0] === schema && lower[1] === table ? [lower] : [[schema, table] as const, lower]
+      for (const [inSchema, name] of spellings) {
+        const found = inSchema ?? (await resolveVisibleSchema(lease.client, name))
+        const columns = found === null ? [] : await columnsForTable(lease.client, found, name)
+        if (columns.length > 0) return columns
+      }
+      return []
+    } catch (err) {
+      throw toQueryErrorInfo(err)
+    } finally {
+      lease.release()
+    }
+  }
+
   async planForSelect(sql: string, resultColumnNames: string[]): Promise<SafeEditPlan> {
     const classified = classifyStatement(sql)
     const resultColumns = resultColumnNames.map((name) => ({

@@ -500,6 +500,13 @@ a file with a single column is a blank line, which the import skips; MySQL geome
 rounds FLOAT when it prints it; a SQLite column without a type turns the text `42` into a number;
 inside a MySQL transaction, a JSON `null` is exported as NULL and very large numbers inside JSON may lose digits.
 
+**Suggestions** in the query editor: after a table's name or alias and a dot (`p.` in `select p. from parcel p`) the
+menu lists that table's columns with their types, read from the database when needed, so the explorer doesn't have to be
+opened first. After `FROM`, `JOIN`, `INTO` and `UPDATE` it searches the
+database's tables. Elsewhere it lists the columns of all tables in the query, the aliases, the tables the explorer has
+loaded and keywords. After a schema and a dot it lists the schema's tables and views. Columns of subqueries and CTEs
+aren't suggested.
+
 **Settings** (`Ctrl+,`, the gear in the toolbar, or the command palette): editor font and tab
 size, rows per page, the "load more" row limit and NULL in exports, SQL formatting with a live preview, safety
 confirmations, keyboard shortcuts, theme and updates. Changes apply immediately.
@@ -514,11 +521,11 @@ Hints in the toolbar, tooltips and command palette always show the keys in effec
 ## 9. Running the tests
 
 ```bash
-npm run test:unit                    # 441 unit tests (no external deps)
+npm run test:unit                    # 470 unit tests (no external deps)
 
 npm run db:up                        # dockerized PostgreSQL 16 on 127.0.0.1:54329
 npm run db:mysql:up                  # dockerized MySQL 8.4 on 127.0.0.1:33069
-npm run test:integration             # 593 tests: 204 PostgreSQL, 192 MySQL, 197 SQLite
+npm run test:integration             # 597 tests: 206 PostgreSQL, 193 MySQL, 198 SQLite
 npm run db:down
 npm run db:mysql:down
 

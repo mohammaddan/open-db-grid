@@ -40,6 +40,7 @@ export const IPC = {
   explorerBrowse: 'explorer:browse',
   explorerStructure: 'explorer:structure',
   explorerSearchTables: 'explorer:search-tables',
+  explorerColumns: 'explorer:columns',
   explorerForeignKeys: 'explorer:foreign-keys',
   designLoad: 'design:load',
   designApply: 'design:apply',

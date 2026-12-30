@@ -2048,6 +2048,11 @@ export class MysqlDriverSession implements DriverSession {
     return this.withLease((l) => mysqlColumns(this.q(l), schema, table))
   }
 
+  async columnsInQuery(schema: string | undefined, table: string): Promise<TableColumnMeta[]> {
+    const database = schema ?? this.currentDb
+    return database ? this.tableColumns(database, table) : []
+  }
+
   tableStructure(schema: string, table: string): Promise<TableStructureInfo> {
     return this.withLease((l) => mysqlStructure(this.q(l), schema, table))
   }

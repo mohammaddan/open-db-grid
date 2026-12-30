@@ -26,9 +26,7 @@ import {
   autocompletion,
   closeBrackets,
   closeBracketsKeymap,
-  completionKeymap,
-  type CompletionContext,
-  type CompletionResult
+  completionKeymap
 } from '@codemirror/autocomplete'
 import { sql, PostgreSQL, MySQL, SQLite, type SQLDialect, keywordCompletionSource } from '@codemirror/lang-sql'
 import { engineOf } from '@renderer/lib/engine'
@@ -46,7 +44,7 @@ import { tags as t } from '@lezer/highlight'
 import { highlightSelectionMatches, searchKeymap } from '@codemirror/search'
 import type { EditorSelectionHandle } from '@renderer/state/editor'
 import { editorHandles } from '@renderer/state/editor'
-import { useExplorerStore } from '@renderer/state/explorer'
+import { schemaCompletions } from '@renderer/lib/sqlCompletion'
 
 interface Props {
   tabId: string
@@ -74,36 +72,6 @@ function fontTheme(size: number): Extension {
 /** Tab inserts tabSize spaces; a tab character in the text displays that wide too */
 function tabExtensions(size: number): Extension {
   return [EditorState.tabSize.of(size), indentUnit.of(' '.repeat(size))]
-}
-
-/** Table/column completion from whatever the explorer has cached. */
-function schemaCompletions(getConnId: () => string | null) {
-  return async (ctx: CompletionContext): Promise<CompletionResult | null> => {
-    const connectionId = getConnId()
-    if (!connectionId) return null
-    const store = useExplorerStore.getState()
-    const word = ctx.matchBefore(/[\w".]+/)
-    if (!word || (word.from === word.to && !ctx.explicit)) return null
-
-    const options: Array<{ label: string; type: string; detail?: string; boost?: number }> = []
-    const schemaRoot = store.childrenByKey[connectionId + ':schemas']
-    for (const schemaNode of schemaRoot ?? []) {
-      const schemaName = schemaNode.name
-      const tables =
-        store.childrenByKey[connectionId + ':tables:' + schemaName] ??
-        store.childrenByKey[connectionId + ':views:' + schemaName] ??
-        []
-      for (const t of tables) {
-        options.push({ label: t.name, type: 'class', detail: schemaName + '.' + t.name, boost: 1 })
-        const cols = store.childrenByKey[connectionId + ':table-columns:' + schemaName + ':' + t.name]
-        for (const c of cols ?? []) {
-          options.push({ label: c.name, type: 'property', detail: t.name, boost: 0 })
-        }
-      }
-    }
-    if (options.length === 0 && !ctx.explicit) return null
-    return { from: word.from, options, validFor: /^[\w".]*$/ }
-  }
 }
 
 export function SqlEditor(props: Props): JSX.Element {
@@ -165,7 +133,8 @@ export function SqlEditor(props: Props): JSX.Element {
         override: [
           schemaCompletions(() => connIdRef.current),
           // keywords of the tab's engine, whichever connection it has now
-          (ctx) => keywordCompletionSource(EDITOR_DIALECTS[engineOf(connIdRef.current)])(ctx)
+          // after a dot only a column or table can follow
+          (ctx) => ctx.matchBefore(/\.\s*[\w$]*$/) ? null : keywordCompletionSource(EDITOR_DIALECTS[engineOf(connIdRef.current)])(ctx)
         ]
       }),
       rectangularSelection(),

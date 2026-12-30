@@ -120,3 +120,37 @@ describe.skipIf(!hasPg)('Explorer tree', () => {
     expect(names).toContain('v_users')
   })
 })
+
+describe.skipIf(!hasPg)('columns for the suggestion menu', () => {
+  const names = async (schema: string | undefined, table: string): Promise<string[]> =>
+    (await session.columnsInQuery(schema, table)).map((c) => c.name)
+
+  it('finds a table with or without its schema, in any case', async () => {
+    const users = await names('public', 'users')
+    expect(users.slice(0, 3)).toEqual(['id', 'name', 'email'])
+    expect(await names(undefined, 'users')).toEqual(users)
+    expect(await names(undefined, 'USERS')).toEqual(users)
+    expect(await names('Public', 'Users')).toEqual(users)
+    expect(await names(undefined, 'v_users')).toEqual(['id', 'name', 'email'])
+    expect(await names(undefined, 'mv_user_stats')).toEqual(['total'])
+  })
+
+  it('has nothing for unknown names, and leaves an open transaction usable', async () => {
+    await session.begin()
+    try {
+      await session.execute('CREATE TABLE "Only Here" (a int)')
+      expect(await names(undefined, 'Only Here')).toEqual(['a'])
+      expect(await names(undefined, 'nowhere')).toEqual([])
+      expect(await names('nowhere', 'users')).toEqual([])
+      // the menu asks this too: a name before a dot may be a schema
+      for (const kind of ['schema-tables', 'schema-views', 'schema-matviews'] as const) {
+        expect(await session.explore({ kind, schema: 'nowhere' }, true)).toEqual([])
+      }
+      expect((await session.searchTables("it's %_")).length).toBe(0)
+      expect((await session.txnStatus()).state).toBe('open')
+      expect((await session.execute('SELECT 1 AS one')).page!.rows[0].one).toBe(1)
+    } finally {
+      await session.rollback()
+    }
+  })
+})

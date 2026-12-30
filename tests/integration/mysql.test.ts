@@ -543,3 +543,16 @@ run('MySQL edits and export', () => {
     await session.closeSession('exp')
   })
 })
+
+describe.skipIf(!hasMysql)('MySQL: columns for the suggestion menu', () => {
+  it('finds a table in the current database or the one named', async () => {
+    const names = async (schema: string | undefined, table: string): Promise<string[]> =>
+      (await session.columnsInQuery(schema, table)).map((c) => c.name)
+    const items = await names('odg_test', 'my_items')
+    expect(items.slice(0, 3)).toEqual(['id', 'grp', 'label'])
+    expect(await names(undefined, 'my_items')).toEqual(items)
+    expect(await names(undefined, 'nowhere')).toEqual([])
+    expect(await names('nowhere', 'my_items')).toEqual([])
+    expect((await names('information_schema', 'TABLES')).length).toBeGreaterThan(5)
+  })
+})

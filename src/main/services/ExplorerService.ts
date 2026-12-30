@@ -8,7 +8,8 @@ import type {
   BrowseTarget,
   SafeEditPlan,
   TableStructureInfo,
-  TableSearchResult
+  TableSearchResult,
+  TableColumnMeta
 } from '@shared/models/explorer'
 import type { ExecuteResult, RelationForeignKey } from '@shared/models/result'
 import type { ExploreSource, BrowseOptions } from '@shared/models/explorer'
@@ -80,6 +81,11 @@ export class ExplorerService {
   async foreignKeys(connectionId: string, tableOids: number[]): Promise<RelationForeignKey[]> {
     const session = await this.connections.ensureSession(connectionId)
     return session.foreignKeysForTables(Array.isArray(tableOids) ? tableOids.map(Number) : [])
+  }
+
+  async columns(connectionId: string, target: { schema?: string; table: string }): Promise<TableColumnMeta[]> {
+    const session = await this.connections.ensureSession(connectionId)
+    return session.columnsInQuery(target.schema, target.table)
   }
 
   async searchTables(connectionId: string, query: string): Promise<TableSearchResult[]> {

@@ -14,7 +14,8 @@ import type {
   RowChanges,
   SaveEditsResult,
   TableStructureInfo,
-  TableSearchResult
+  TableSearchResult,
+  TableColumnMeta
 } from '../models/explorer'
 import type { TransactionStatus, BeginTransactionResult } from '../models/transactions'
 import type { SchemaSnapshot } from '../diff/snapshot'
@@ -114,6 +115,8 @@ export interface RendererApi {
     ) => Promise<ExecuteResult>
     structure: (connectionId: string, target: BrowseTarget) => Promise<TableStructureInfo>
     searchTables: (connectionId: string, query: string) => Promise<TableSearchResult[]>
+    /** columns of a table as a query would find it; empty when there is none (editor suggestions) */
+    columns: (connectionId: string, target: { schema?: string; table: string }) => Promise<TableColumnMeta[]>
     foreignKeys: (connectionId: string, tableOids: number[]) => Promise<RelationForeignKey[]>
   }
   diff: {

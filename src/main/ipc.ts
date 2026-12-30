@@ -170,6 +170,9 @@ export function registerIpc(services: AppServices): void {
   handle(IPC.explorerSearchTables, async (connectionId: string, query: string) =>
     explorer.searchTables(connectionId, query)
   )
+  handle(IPC.explorerColumns, async (connectionId: string, target: { schema?: string; table: string }) =>
+    explorer.columns(connectionId, target)
+  )
   handle(IPC.explorerForeignKeys, async (connectionId: string, tableOids: number[]) =>
     explorer.foreignKeys(connectionId, tableOids)
   )

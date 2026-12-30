@@ -96,6 +96,7 @@ const api: RendererApi = {
       call(IPC.explorerStructure, connectionId, target),
     searchTables: (connectionId: string, query: string) =>
       call(IPC.explorerSearchTables, connectionId, query),
+    columns: (connectionId: string, target: { schema?: string; table: string }) => call(IPC.explorerColumns, connectionId, target),
     foreignKeys: (connectionId: string, tableOids: number[]) =>
       call(IPC.explorerForeignKeys, connectionId, tableOids)
   },

@@ -35,7 +35,7 @@ function node(kind: ExplorerNode['kind'], name: string, key: string, hasChildren
   return { kind, name, key, hasChildren, ...extra }
 }
 
-async function databases(c: SqliteConn): Promise<string[]> {
+export async function databases(c: SqliteConn): Promise<string[]> {
   const rows = await sqliteRows<{ name: string }>(c, 'PRAGMA database_list')
   const names: string[] = []
   for (const r of rows) {
