@@ -26,7 +26,8 @@ import {
   autocompletion,
   closeBrackets,
   closeBracketsKeymap,
-  completionKeymap
+  completionKeymap,
+  acceptCompletion
 } from '@codemirror/autocomplete'
 import { sql, PostgreSQL, MySQL, SQLite, type SQLDialect, keywordCompletionSource } from '@codemirror/lang-sql'
 import { engineOf } from '@renderer/lib/engine'
@@ -145,7 +146,8 @@ export function SqlEditor(props: Props): JSX.Element {
       langComp.of(langFor(props.connectionId)),
       fontComp.of(fontTheme(props.fontSize)),
       tabComp.of(tabExtensions(props.tabSize)),
-      keymap.of([...closeBracketsKeymap, ...defaultKeymap, ...searchKeymap, ...historyKeymap, ...foldKeymap, ...completionKeymap, indentWithTab]),
+      // Tab takes the chosen suggestion like Enter does; with no menu open it indents (indentWithTab, last)
+      keymap.of([{ key: 'Tab', run: acceptCompletion }, ...closeBracketsKeymap, ...defaultKeymap, ...searchKeymap, ...historyKeymap, ...foldKeymap, ...completionKeymap, indentWithTab]),
       EditorView.lineWrapping,
       EditorView.updateListener.of((u) => {
         if (u.docChanged) onChangeRef.current(u.state.doc.toString())
@@ -186,7 +188,47 @@ export function SqlEditor(props: Props): JSX.Element {
         },
         '.cm-completionIcon': { color: 'var(--fg-muted)', opacity: '1' },
         '.cm-completionDetail': { color: 'var(--fg-muted)' },
-        '.cm-completionMatchedText': { textDecoration: 'none', fontWeight: '700' }
+        '.cm-completionMatchedText': { textDecoration: 'none', fontWeight: '700' },
+        // find/replace and go to line, with the app's buttons (.btn) and inputs (.result-search)
+        '.cm-panels': { backgroundColor: 'var(--panel-bg-alt)', color: 'var(--fg)', fontFamily: 'var(--font-ui)' },
+        '.cm-panels.cm-panels-top': { borderBottom: '1px solid var(--border)' },
+        '.cm-panels.cm-panels-bottom': { borderTop: '1px solid var(--border)' },
+        '.cm-panel.cm-search': { padding: '6px 30px 6px 10px' },
+        '.cm-panel.cm-search label, .cm-dialog label': { fontSize: '12px', color: 'var(--fg-muted)' },
+        '.cm-panel.cm-search input[type=checkbox]': { accentColor: 'var(--accent)', verticalAlign: 'middle' },
+        '.cm-textfield': {
+          backgroundColor: 'var(--input-bg)',
+          color: 'var(--fg)',
+          border: '1px solid var(--border)',
+          borderRadius: '5px',
+          padding: '3px 8px',
+          fontSize: '12px',
+          outline: 'none'
+        },
+        '.cm-textfield::placeholder': { color: 'var(--fg-dim)' },
+        '.cm-textfield:focus': { borderColor: 'var(--accent)', boxShadow: '0 0 0 2px var(--accent-glow)' },
+        '.cm-button': {
+          backgroundImage: 'none',
+          backgroundColor: 'var(--panel-bg)',
+          color: 'var(--fg)',
+          border: '1px solid var(--border)',
+          borderRadius: '5px',
+          padding: '3px 9px',
+          fontSize: '12px',
+          cursor: 'pointer'
+        },
+        '.cm-button:hover, .cm-button:focus-visible': { backgroundColor: 'var(--hover-bg)', borderColor: 'var(--border-strong)' },
+        '.cm-button:active': { backgroundImage: 'none', backgroundColor: 'var(--active-bg)' },
+        '.cm-panel.cm-search [name=close], .cm-dialog-close': {
+          top: '4px',
+          right: '8px',
+          color: 'var(--fg-muted)',
+          fontSize: '18px',
+          cursor: 'pointer'
+        },
+        '.cm-panel.cm-search [name=close]:hover, .cm-dialog-close:hover': { color: 'var(--danger)' },
+        '.cm-searchMatch': { backgroundColor: 'var(--warning-bg)', outline: '1px solid var(--warning)' },
+        '.cm-searchMatch.cm-searchMatch-selected': { backgroundColor: 'var(--selection-bg)', outline: '1px solid var(--accent)' }
       })
     ]
 

@@ -2592,7 +2592,7 @@ textarea:focus,
 .field-input:focus {
   border-color: var(--accent);
   box-shadow: 0 0 0 2px var(--accent-glow);
-  background: #0d1527;
+  background: var(--input-bg);
 }
 
 input::placeholder,

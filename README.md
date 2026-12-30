@@ -506,6 +506,7 @@ opened first. After `FROM`, `JOIN`, `INTO` and `UPDATE` it searches the
 database's tables. Elsewhere it lists the columns of all tables in the query, the aliases, tables (from the third
 letter) and keywords. After a schema and a dot it lists the schema's tables and views. Columns of subqueries and CTEs
 aren't suggested. The letters only have to come in order: `walletshipm` finds `walletorder_shipment`.
+`Enter` or `Tab` takes the chosen suggestion.
 
 **Settings** (`Ctrl+,`, the gear in the toolbar, or the command palette): editor font and tab
 size, rows per page, the "load more" row limit and NULL in exports, SQL formatting with a live preview, safety
