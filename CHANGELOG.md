@@ -3,6 +3,19 @@
 What changed in each version. The release pages on GitHub are filled from this file:
 every version needs its own `## [version] - date` section before it is tagged.
 
+## [0.36.3] - 2026-12-30
+
+### Fixed
+- **Column suggestions through aliases:** typing `p.` in `select p. from parcel p` now lists the columns of `parcel` with their types, also in joins, subqueries, `UPDATE` and `DELETE`. The table no longer has to be opened in the explorer first. Works on PostgreSQL, MySQL and SQLite.
+- **Table suggestions:** after `FROM`, `JOIN`, `INTO` and `UPDATE` the menu searches the database's tables, and after a schema and a dot it lists that schema's tables and views.
+- Pressing Enter after a new alias such as `w` keeps the alias instead of inserting a keyword.
+- Names that need quotes, such as `"createdAt"` in PostgreSQL, are inserted with them.
+
+### Good to know
+- Columns of subqueries and CTEs are not suggested yet.
+- A column added a moment ago can take up to 15 seconds to appear.
+- Typing in the editor can open a closed connection, as the explorer does.
+
 ## [0.36.2] - 2026-12-30
 
 ### Fixed
